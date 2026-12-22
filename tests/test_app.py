@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 
 import app as server
 from agent.fake import FakeAgent
-from contracts import DoneEvent, SentenceEvent
+from contracts import DoneEvent, SentenceEvent, ToolEvent
 from voice.stt import Transcript
 from voice.tts import TTSUnavailable
 
@@ -17,6 +17,9 @@ class FakeSpeaker:
     """The first sentence is the slowest, so order is only right if the server keeps it."""
     def __init__(self, fail=()):
         self.fail, self.calls, self.active, self.peak = fail, [], 0, 0
+
+    async def prepare(self, lines):
+        self.prepared = lines
 
     async def stream(self, text, lang):
         n = len(self.calls)
@@ -93,10 +96,14 @@ def kinds(messages):
     return [m["type"] for m in messages]
 
 
-def test_pages():
+def test_pages(monkeypatch):
+    speaker = FakeSpeaker()
+    monkeypatch.setattr(server, "speaker", speaker)
+    monkeypatch.setattr(server, "create_agent", lambda: FakeAgent())
     with TestClient(server.app) as client:
         assert client.get("/").status_code == 200
         assert client.get("/health").json()["status"] == "ok"
+    assert speaker.prepared[0] == (FakeAgent().greeting(), "en") and len(speaker.prepared) == 10
 
 
 def test_greeting(desk):
@@ -166,7 +173,7 @@ def test_failed_sentence_is_spoken_by_the_browser_in_its_place(desk):
     ws.send_json({"type": "text", "turn": 1, "text": "hello"})
     got = [m for m in until_done(ws, 1) if m["type"] in ("speak", "audio", "audio_end")]
     assert kinds(got) == ["speak", "audio", "audio", "audio_end"]
-    assert got[0]["text"] == "Happy to help with that." and got[0]["seq"] == 0
+    assert got[0]["say"] == "Happy to help with that." and got[0]["seq"] == 0
 
 
 def test_handoff_and_agent_error_reach_the_page(desk):
@@ -190,7 +197,6 @@ def test_agent_that_raises_still_answers(desk):
 
 def test_odd_tool_results_do_not_break_the_turn(desk):
     from datetime import date
-    from contracts import ToolEvent
 
     class Dates(FakeAgent):
         async def stream_reply(self, user_text):
@@ -244,9 +250,14 @@ def test_agent_that_cannot_start(monkeypatch):
         assert ws.receive_json()["type"] == "fatal"
 
 
-def test_latency_is_logged_once(desk, caplog):
+def test_latency_is_recorded_once(desk, caplog):
+    server.history.clear()
     caplog.set_level("INFO", "seabreeze.app")
     ws = desk()
+    ws.send_bytes((1).to_bytes(4, "big") + b"wav")
+    until_done(ws, 1)
+    ws.send_text('{"type":"latency","turn":1,"total_ms":NaN,"silence_wait_ms":0}')
+    assert not server.history
     ws.send_bytes((1).to_bytes(4, "big") + b"wav")
     until_done(ws, 1)
     for _ in range(2):
@@ -254,4 +265,34 @@ def test_latency_is_logged_once(desk, caplog):
     ws.send_json({"type": "start", "turn": 2})
     until_done(ws, 2)
     lines = [r.getMessage() for r in caplog.records if "total=" in r.getMessage()]
-    assert len(lines) == 1 and "stt=12" in lines[0] and "total=1500 (includes 650" in lines[0]
+    assert len(lines) == 1 and "stt=12" in lines[0] and "wait=650" in lines[0]
+    report = TestClient(server.app).get("/latency").json()
+    assert report["hands-free"]["turns"] == 1 and report["hands-free"]["total"] == {"p50": 1500, "p95": 1500, "turns": 1}
+
+
+class ToolAgent(FakeAgent):
+    """Uses a tool, then takes `gap` seconds to answer."""
+    def __init__(self, gap):
+        super().__init__(0)
+        self.gap = gap
+
+    async def stream_reply(self, user_text):
+        yield ToolEvent("quote", {}, {"ok": True}, 1.0)
+        await asyncio.sleep(self.gap)
+        yield SentenceEvent("It is ₹8,000.")
+        yield DoneEvent("It is ₹8,000.", "en", 1, 1)
+
+
+@pytest.mark.parametrize("gap,text,first", [
+    (0.4, "price?", "Let me check that for you."), (0.4, "कीमत?", "मैं देखकर बताती हूँ।"), (0, "price?", "It is ₹8,000.")])
+def test_filler_only_when_the_answer_is_slow(desk, monkeypatch, gap, text, first):
+    monkeypatch.setattr(server, "FILLER_AFTER_S", 0.1)
+    speaker = FakeSpeaker()
+    ws = desk(ToolAgent(gap), speaker)
+    ws.send_json({"type": "text", "turn": 1, "text": text})
+    got = until_done(ws, 1)
+    lines = [m for m in got if m["type"] == "sentence"]
+    assert lines[0]["text"] == first and lines[0]["filler"] == (gap > 0)
+    assert lines[-1]["text"] == "It is ₹8,000." and not lines[-1]["filler"]   # written form on the page
+    assert speaker.calls[-1][0] == "It is eight thousand rupees."             # spoken form in the voice
+    assert got[-1]["sentences"] == len(lines) and got[-1]["latency"]["tts_ms"] is not None

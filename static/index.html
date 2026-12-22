@@ -67,12 +67,14 @@
       <section class="timing">
         <h2>Response time</h2>
         <p class="total"><output id="total">–</output> <span id="total-note">No replies yet</span></p>
+        <p id="spread"></p>
         <div id="track" aria-hidden="true"><i data-part="wait"></i><i data-part="stt"></i><i data-part="llm"></i><i data-part="tts"></i></div>
         <dl>
           <div data-part="wait"><dt>End-of-speech pause</dt><dd id="wait">–</dd></div>
           <div data-part="stt"><dt>Speech to text</dt><dd id="stt">–</dd></div>
           <div data-part="llm"><dt>Thinking and tools</dt><dd id="llm">–</dd></div>
           <div data-part="tts"><dt>Text to speech</dt><dd id="tts">–</dd></div>
+          <div id="filler-row" hidden><dt>Time to “let me check”</dt><dd id="filler">–</dd></div>
         </dl>
       </section>
       <section class="desk">

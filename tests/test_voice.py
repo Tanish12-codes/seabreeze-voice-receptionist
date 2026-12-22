@@ -11,6 +11,12 @@ import pytest
 
 from config import settings
 from voice import stt, tts
+from voice.spoken import number, spoken
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limit(monkeypatch):
+    monkeypatch.setattr(stt, "_resting_until", 0.0)
 
 
 def wav(ms=1000, level=0.2, rate=16000):
@@ -22,9 +28,10 @@ def wav(ms=1000, level=0.2, rate=16000):
     return out.getvalue()
 
 
-def heard(text, language="English", no_speech=0.01, logprob=-0.2):
+def heard(text, language="English", no_speech=0.01, logprob=-0.2, compression=1.0):
     return SimpleNamespace(text=text, language=language,
-                           segments=[{"no_speech_prob": no_speech, "avg_logprob": logprob}])
+                           segments=[{"no_speech_prob": no_speech, "avg_logprob": logprob,
+                                      "compression_ratio": compression}])
 
 
 class FakeGroq:
@@ -77,9 +84,10 @@ async def test_bad_clips_never_reach_the_service(clip, problem):
 
 
 @pytest.mark.parametrize("result", [
-    heard("Thanks for watching!"), heard(""), heard("."), heard("no no no no no no no no no no"),
+    heard("Thanks for watching!", no_speech=0.5), heard(""), heard("."),
+    heard("no no no no no no no no no no", compression=5.0, logprob=-1.0),
     heard("Thank you.", no_speech=0.5), heard("Some words", no_speech=0.9, logprob=-1.2),
-    heard("Sea-View Suite, Family Villa, check-in, check-out"), heard("ご視聴ありがとう", "Japanese"),
+    heard("Sea-View Suite, Family Villa, check-in, check-out", logprob=-0.9), heard("ご視聴ありがとう", "Japanese"),
 ])
 async def test_invented_text_is_rejected(result):
     assert (await stt.transcribe(wav(), FakeGroq(result))).problem == "unclear"
@@ -90,7 +98,23 @@ async def test_real_short_answers_are_kept(text):
     assert (await stt.transcribe(wav(), FakeGroq(heard(text)))).text == text
 
 
-async def test_service_failures():
+@pytest.mark.parametrize("result,clip", [
+    (heard("Yes."), wav(420)), (heard("हाँ", no_speech=0.7), wav()), (heard("Thank you."), wav()),
+    (heard("Thanks for watching"), wav()), (heard("two two two", compression=3.0), wav()),
+    (heard("Deluxe Room", logprob=-1.3), wav()),
+])
+async def test_one_doubt_never_rejects(result, clip):
+    assert (await stt.transcribe(clip, FakeGroq(result))).text == result.text
+
+
+async def test_no_calls_until_the_rate_limit_ends():
+    client = FakeGroq(status_error(groq.RateLimitError, 429, {"retry-after": "30"}))
+    await stt.transcribe(wav(), client)
+    r = await stt.transcribe(wav(), client)
+    assert r.problem == "rate_limited" and 29 < r.retry_after <= 30 and len(client.calls) == 1
+
+
+async def test_service_failures(monkeypatch):
     cases = [
         ([groq.APITimeoutError(REQUEST)], "timeout", 1),
         ([status_error(groq.RateLimitError, 429, {"retry-after": "7"})], "rate_limited", 1),
@@ -99,6 +123,7 @@ async def test_service_failures():
         ([status_error(groq.InternalServerError, 500), heard("Hello there")], None, 2),
     ]
     for results, problem, calls in cases:
+        monkeypatch.setattr(stt, "_resting_until", 0.0)
         client = FakeGroq(*results)
         r = await stt.transcribe(wav(), client)
         assert (r.problem, len(client.calls)) == (problem, calls)
@@ -134,6 +159,41 @@ async def test_voice_for_each_language():
     for lang in ("en", "hi", "hinglish"):
         await speak(speaker, lang)
     assert [v for _, v in edge.calls] == [settings.voice_en, settings.voice_hi, settings.voice_hi]
+
+
+async def test_prepared_lines_need_no_service():
+    edge = FakeEdge([b"ab", b"c"])
+    speaker = tts.Speaker(edge)
+    await speaker.prepare([("Hello.", "en")])
+    assert await speak(speaker) == b"abc" and await speak(speaker) == b"abc" and len(edge.calls) == 1
+
+
+def test_numbers():
+    assert number(120_500) == "one lakh twenty thousand five hundred"
+    assert number(8000, hindi=True) == "आठ हज़ार"
+    assert number(25_00_000, hindi=True) == "पच्चीस लाख"
+    assert len({number(n, hindi=True) for n in range(100)}) == 100
+
+
+@pytest.mark.parametrize("lang,text,said", [
+    ("en", "It is **₹8,000** a night plus 12% GST.", "It is eight thousand rupees a night plus twelve percent G S T."),
+    ("en", "Rs. 17,920/- in total, or 17,920 rupees.", "seventeen thousand nine hundred twenty rupees in total, or seventeen thousand nine hundred twenty rupees."),
+    ("en", "₹8,000, please.", "eight thousand rupees, please."),
+    ("en", "Booking SB-123456 is confirmed.", "Booking S B, one two three, four five six is confirmed."),
+    ("en", "Call 9876543210.", "Call nine eight seven six five, four three two one zero."),
+    ("en", "Our number is +91 832 555 0142.", "Our number is plus nine one, eight three two, five five five, zero one four two."),
+    ("en", "From 2027-01-08 to 10/01/2027.", "From 8 January twenty twenty-seven to 10 January twenty twenty-seven."),
+    ("en", "8 Jan to 10 Jan, 2 guests, 2.5 km", "8 January to 10 January, 2 guests, 2.5 km"),
+    ("en", "I may book at 2:30 PM on 8th January.", "I may book at 2:30 PM on 8th January."),
+    ("hi", "कुल ₹8,000 और 12% GST।", "कुल आठ हज़ार रुपये और बारह प्रतिशत जी एस टी।"),
+    ("hi", "2027-01-08 को 2 मेहमान।", "आठ जनवरी दो हज़ार सत्ताईस को दो मेहमान।"),
+    ("hi", "SB-120045", "एस बी, एक दो शून्य, शून्य चार पाँच"),
+    ("hinglish", "Total ₹8,000 hoga.", "Total eight thousand rupees hoga."),
+    ("en", "- See [the pool](https://x.test)", "See the pool"),
+    ("en", "Good news, the Sea-View Suite is available.", "Good news, the Sea-View Suite is available."),
+])
+def test_spoken_form(lang, text, said):
+    assert spoken(text, lang) == said
 
 
 async def test_retry_does_not_repeat_audio():

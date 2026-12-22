@@ -74,6 +74,7 @@ aside > section { padding: 18px 22px; }
 .timing { border-bottom: 1px solid var(--line); }
 .total { margin-top: 6px; color: var(--soft); font-size: 14px; }
 .total output { display: block; font: 400 40px/1.1 var(--serif); color: var(--ink); font-variant-numeric: tabular-nums; }
+#spread { min-height: 1.5em; font-size: 14px; font-variant-numeric: tabular-nums; }
 #track { display: flex; gap: 2px; height: 10px; margin: 12px 0; border-radius: 5px; overflow: hidden; background: var(--line); }
 #track i { width: 0; background: var(--part); transition: width .4s; }
 [data-part=wait] { --part: #9db4b8; } [data-part=stt] { --part: #2b8c90; }

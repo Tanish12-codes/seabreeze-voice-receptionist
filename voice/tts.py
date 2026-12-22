@@ -33,9 +33,21 @@ class Speaker:
     def __init__(self, make: Callable[..., Any] = edge_tts.Communicate) -> None:
         self._make = make
         self._down_until = 0.0
+        self._ready: dict[tuple[str, str], bytes] = {}
+
+    async def prepare(self, lines: list[tuple[str, str]]) -> None:
+        """Generate fixed lines ahead of time, so they play at once and even in an outage."""
+        for text, lang in lines:
+            try:
+                self._ready[text, lang] = b"".join([chunk async for chunk in self.stream(text, lang)])
+            except TTSUnavailable:
+                log.warning("could not prepare a fixed line")
 
     async def stream(self, text: str, lang: str) -> AsyncIterator[bytes]:
         """Yield MP3 bytes for one sentence as they arrive."""
+        if (text, lang) in self._ready:
+            yield self._ready[text, lang]
+            return
         if time.monotonic() < self._down_until:
             raise TTSUnavailable("cooling down after repeated failures")
         voice = VOICES.get(lang, settings.voice_en)

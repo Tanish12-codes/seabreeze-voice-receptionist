@@ -1,5 +1,5 @@
 // Connects the page, the microphone, the player and the server.
-import { Mic } from "./mic.js";
+import { Mic, preload } from "./mic.js";
 import { Player } from "./player.js";
 import { startSea } from "./sea.js";
 
@@ -36,13 +36,20 @@ let socket = null;
 let mic = null;
 let micLevel = 0;
 let lastTurn = 0;
+let silenceMs = 600;   // set by the server; ?silence=800 in the address overrides it, for comparing
+let totals = {};       // this conversation's response times by kind of turn
 let turn = null;   // the turn being answered: {id, kind, from, wait, guest, host, lines, audibleAt, latency}
 
 const player = new Player({
-  onAudible: (at) => { if (turn) { turn.audibleAt = at; setState("speaking"); reportLatency(); } },
-  onLine: (seq) => {
-    turn?.lines[seq]?.classList.remove("unspoken");
+  onLine: (seq, at) => {
+    if (!turn) return;
+    turn.lines[seq]?.classList.remove("unspoken");
     if (mic) mic.paused = player.systemVoice;   // echo cancellation can't hear the system voice
+    turn.audibleAt ??= at;
+    if (seq === turn.filler) turn.fillerAt = at;
+    else turn.answerAt ??= at;
+    setState("speaking");
+    reportLatency();
   },
   onSilent: (seq) => {
     turn?.lines[seq]?.classList.remove("unspoken");
@@ -62,7 +69,10 @@ function setState(next) {
   $("state").textContent = title;
   $("hint").textContent = next === "ready" && mic ? "Hold the button or the space bar while you talk."
     : next === "speaking" && !handsFree() ? "Press Stop reply to interrupt." : hint;
-  if (mic) mic.agentTalking = next === "speaking";
+  if (mic) {
+    mic.agentTalking = next === "speaking";
+    mic.agentBusy = mic.agentTalking || next === "thinking";
+  }
   $("stop").hidden = next !== "speaking";
   $("hold").hidden = !mic || mic.auto || next === "speaking";
 }
@@ -87,7 +97,7 @@ function connect() {
     ws.onmessage = ({ data }) => {
       if (typeof data !== "string") return onAudio(data);
       const m = JSON.parse(data);
-      if (m.type === "ready") { ready = true; socket = ws; resolve(); }
+      if (m.type === "ready") { ready = true; socket = ws; silenceMs = m.silence_ms; resolve(); }
       else if (m.type === "fatal") fatal = m.message;
       else onMessage(m);
     };
@@ -124,19 +134,22 @@ function onMessage(m) {
       break;
     case "unheard":
       turn.guest?.remove();
-      notice(UNHEARD[m.problem] ?? UNHEARD.error);
+      notice(m.problem === "rate_limited" && m.retry_after
+        ? `Speech recognition has reached its limit. Try again in ${waitText(m.retry_after)}, or type your message.`
+        : UNHEARD[m.problem] ?? UNHEARD.error);
       break;
     case "sentence": {
       turn.host ??= addTurn("host", "Seabreeze", "");
       const line = el("span", "unspoken", m.text + " ");
       turn.host.append(line);
       turn.lines[m.seq] = line;
+      if (m.filler) turn.filler = m.seq;
       player.sentence(m.seq, m.text, m.lang);
       scrollDown();
       break;
     }
     case "audio_end": player.end(m.seq); break;
-    case "speak": player.speak(m.seq); break;
+    case "speak": player.speak(m.seq, m.say); break;
     case "tool": addTool(m); break;
     case "notice": notice(m.message); break;
     case "done":
@@ -190,20 +203,34 @@ function sendSpeech(wav, speechEnd, silenceWait) {
 
 function reportLatency() {
   const t = turn;
-  if (!t?.latency || !t.audibleAt || t.kind === "greeting" || t.reported || t.latency.llm_ms === undefined) return;
+  if (!t?.latency || !t.answerAt || t.kind === "greeting" || t.reported || t.latency.llm_ms === undefined) return;
   t.reported = true;
-  const total = t.audibleAt - t.from;
-  send("latency", { turn: t.id, total_ms: total, silence_wait_ms: t.wait });
+  const total = t.answerAt - t.from;
+  const filler = t.fillerAt ? t.fillerAt - t.from : null;
+  send("latency", { turn: t.id, total_ms: total, silence_wait_ms: t.wait, filler_ms: filler });
   const { stt_ms, llm_ms, tts_ms } = t.latency;
   const parts = { wait: t.kind === "voice" ? t.wait : null, stt: stt_ms, llm: llm_ms, tts: tts_ms };
   $("total").textContent = `${(total / 1000).toFixed(2)} s`;
   $("total-note").textContent = t.kind === "text" ? "from Send to audible reply"
     : t.wait ? `from end of speech to audible reply, including the ${Math.round(t.wait)} ms pause`
       : "from button release to audible reply";
+  $("filler-row").hidden = filler === null;
+  $("filler").textContent = filler === null ? "–" : `${Math.round(filler)} ms`;
+  const kind = t.kind === "text" ? "typed" : t.wait ? "hands-free" : "push-to-talk";
+  const all = (totals[kind] ??= []);
+  all.push(total);
+  $("spread").textContent = `p50 ${seconds(all, 0.5)}, p95 ${seconds(all, 0.95)} over ${all.length} ${kind} ${all.length === 1 ? "turn" : "turns"}`;
   for (const [name, ms] of Object.entries(parts)) {
     $(name).textContent = ms == null ? "–" : `${Math.round(ms)} ms`;
     document.querySelector(`#track [data-part=${name}]`).style.width = `${(100 * (ms ?? 0)) / total}%`;
   }
+}
+
+const waitText = (s) => (s < 90 ? `${Math.ceil(s)} seconds` : `${Math.ceil(s / 60)} minutes`);
+// Interpolated percentile, the same as the server's /latency report
+function seconds(values, p) {
+  const v = [...values].sort((a, b) => a - b), at = (v.length - 1) * p, low = Math.floor(at);
+  return `${((v[low] + ((v[low + 1] ?? v[low]) - v[low]) * (at - low)) / 1000).toFixed(2)} s`;
 }
 
 // ---- transcript and tools ----
@@ -258,6 +285,7 @@ function addTool({ name, args, result, ms }) {
 
 async function openMic() {
   const opened = new Mic({
+    silenceMs: Number(new URLSearchParams(location.search).get("silence")) || silenceMs,
     onStart: () => {
       // Still waiting for the reply: the guest had only paused, so keep what they already said.
       const continues = turn?.kind === "voice" && !turn.audibleAt;
@@ -332,12 +360,16 @@ function clearPage() {
   $("handoff").hidden = $("notice").hidden = true;
   $("total").textContent = "–";
   $("total-note").textContent = "No replies yet";
+  $("spread").textContent = "";
+  $("filler-row").hidden = true;
+  totals = {};
   for (const id of ["wait", "stt", "llm", "tts"]) {
     $(id).textContent = "–";
     document.querySelector(`#track [data-part=${id}]`).style.width = 0;
   }
 }
 
+preload().catch(() => {});   // failure is reported when the microphone is opened
 $("start").onclick = () => start(true);
 $("type-only").onclick = async () => { if (await start(false)) $("text").focus(); };
 $("reconnect").onclick = () => { clearPage(); start(Boolean(mic)); };

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import groq
+import httpx
 import numpy as np
 
 from config import settings
@@ -31,12 +32,11 @@ ARABIC = re.compile(r"[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]")
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 LATIN = re.compile(r"[A-Za-z]")
 
-# Captions Whisper invents from its training videos; no guest says these to a front desk.
-INVENTED = ("thanks for watching", "thank you for watching", "subscribe", "amara.org",
-            "subtitles by", "like and share", "see you in the next video",
-            "देखने के लिए धन्यवाद", "सब्सक्राइब")
-# Real replies that Whisper also invents on near-silence: trust them only with clear speech.
-SUSPICIOUS = {"thank you", "thanks", "you", "bye", "bye bye", "okay", "hmm", "so", "धन्यवाद", "शुक्रिया"}
+# Things Whisper often invents on near-silence. Guests can say some of them, so a match alone
+# never rejects a clip.
+KNOWN_FALSE = {"thank you", "thanks", "you", "bye", "bye bye", "okay", "hmm", "so", "धन्यवाद", "शुक्रिया"}
+KNOWN_FALSE_PARTS = ("thanks for watching", "thank you for watching", "subscribe", "amara.org", "subtitles by",
+                     "like and share", "देखने के लिए धन्यवाद", "सब्सक्राइब")
 
 
 @dataclass
@@ -71,30 +71,38 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s.\u0900-\u097f]", "", text.lower()).split()).strip(" .")
 
 
-def looks_invented(text: str, segments: list[dict[str, Any]], voiced_ms: float) -> bool:
-    """True when the text is probably not something the guest said."""
+def doubts(text: str, segments: list[dict[str, Any]], voiced_ms: float) -> list[str]:
+    """Reasons to think the guest didn't say this. One alone is normal: a real "yes" is short,
+    and a real "thank you" is on the known list."""
     plain = _plain(text)
-    if not plain or any(p in plain for p in INVENTED):
-        return True
-    words = plain.split()
-    if len(words) >= 5 and plain in _plain(PROMPT):
-        return True  # it repeated our own hint
-    if len(words) >= 8 and len(set(words)) <= len(words) // 4:
-        return True  # stuck in a loop
-    no_speech = max((s.get("no_speech_prob") or 0 for s in segments), default=0)
-    confidence = min((s.get("avg_logprob") or 0 for s in segments), default=0)
-    if no_speech > 0.6 and confidence < -0.8:
-        return True
-    return plain in SUSPICIOUS and (no_speech > 0.3 or voiced_ms < 240)
+    worst = lambda key, pick: pick((s[key] for s in segments if s.get(key) is not None), default=0)
+    found = []
+    if plain in KNOWN_FALSE or any(p in plain for p in KNOWN_FALSE_PARTS):
+        found.append("known false phrase")
+    if len(plain.split()) >= 5 and plain in _plain(PROMPT):
+        found.append("repeats our hint")
+    if worst("no_speech_prob", max) > 0.4:
+        found.append("no_speech_prob")
+    if worst("avg_logprob", min) < -0.8:
+        found.append("avg_logprob")
+    if worst("compression_ratio", max) > 2.4:
+        found.append("compression_ratio")
+    if voiced_ms < 240:
+        found.append("very little sound")
+    return found
 
 
 _client: groq.AsyncGroq | None = None
+_resting_until = 0.0   # after a rate limit, don't call again before Groq allows it
 
 
 def _get_client() -> groq.AsyncGroq:
     global _client
     if _client is None:
-        _client = groq.AsyncGroq(api_key=settings.groq_api_key, timeout=TIMEOUT_S, max_retries=0)
+        # Connections close after 5 idle seconds by default, less than a normal gap between turns.
+        limits = httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=120)
+        _client = groq.AsyncGroq(api_key=settings.groq_api_key, timeout=TIMEOUT_S, max_retries=0,
+                                 http_client=groq.DefaultAsyncHttpxClient(limits=limits))
     return _client
 
 
@@ -116,6 +124,7 @@ async def _call(client: Any, wav: bytes, language: str | None) -> tuple[str, str
 
 
 async def transcribe(wav: bytes, client: Any = None) -> Transcript:
+    global _resting_until
     start = time.perf_counter()
 
     def done(**kw: Any) -> Transcript:
@@ -132,6 +141,8 @@ async def transcribe(wav: bytes, client: Any = None) -> Transcript:
         return done(problem="silence")
     if client is None and not settings.groq_api_key:
         return done(problem="not_configured")
+    if (left := _resting_until - time.monotonic()) > 0:
+        return done(problem="rate_limited", retry_after=left)
 
     retried = False
     try:
@@ -144,15 +155,18 @@ async def transcribe(wav: bytes, client: Any = None) -> Transcript:
         return done(problem="timeout")
     except groq.RateLimitError as e:
         try:
-            wait = float(e.response.headers.get("retry-after", ""))
-        except ValueError:
-            wait = None
+            wait = float(e.response.headers["retry-after"])
+        except (KeyError, ValueError):
+            wait = 10.0
+        _resting_until = time.monotonic() + wait
         return done(problem="rate_limited", retry_after=wait)
     except groq.APIError as e:
         log.warning("speech service failed: %s", type(e).__name__)
         return done(problem="error")
 
-    if looks_invented(text, segments, voiced_ms):
+    reasons = doubts(text, segments, voiced_ms)
+    if not _plain(text) or len(reasons) >= 2:
+        log.info("rejected a transcript: %s", ", ".join(reasons) or "empty")
         return done(problem="unclear", retried_as_hindi=retried)
     if DEVANAGARI.search(text):
         lang = "hi"

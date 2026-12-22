@@ -13,8 +13,8 @@ const LOUD = 0.006;
 const TAIL_S = 0.18;               // pause left after a sentence; the service adds about 0.85 s
 
 export class Player {
-  constructor({ onAudible, onLine, onSilent, onIdle }) {
-    Object.assign(this, { onAudible, onLine, onSilent, onIdle });
+  constructor({ onLine, onSilent, onIdle }) {
+    Object.assign(this, { onLine, onSilent, onIdle });
     this.run = 0;                  // goes up on stop(), which ends any older playback loop
     this.waiters = [];
     this.systemVoice = false;
@@ -46,7 +46,6 @@ export class Player {
     this.count = null;             // number of sentences, known when the turn is done
     this.sources = new Set();
     this.nextAt = 0;
-    this.audible = false;
   }
 
   begin() {
@@ -73,7 +72,7 @@ export class Player {
     this.notify();
   }
   end(seq) { this.line(seq).ended = true; this.notify(); }
-  speak(seq) { this.line(seq).speak = true; this.notify(); }
+  speak(seq, say) { Object.assign(this.line(seq), { speak: true, text: say }); this.notify(); }
   finish(count) { this.count = count; this.notify(); }
 
   notify() { this.waiters.splice(0).forEach((w) => w()); }
@@ -105,12 +104,7 @@ export class Player {
     this.onIdle();
   }
 
-  heard(seq, delay) {
-    this.onLine(seq);
-    if (this.audible) return;
-    this.audible = true;
-    this.onAudible(performance.now() + delay * 1000);
-  }
+  heard(seq, delay) { this.onLine(seq, performance.now() + delay * 1000); }
 
   // Returns false if the sentence couldn't be played or was cut short by a TTS failure.
   async playAudio(run, seq, line) {

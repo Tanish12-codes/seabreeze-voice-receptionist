@@ -79,7 +79,7 @@ class Run:
     def used(self, name):
         return [e for t in self.turns for e in t.tools if e.name == name]
 
-    def bookings(self, status="confirmed"):
+    def bookings(self, status="pending"):
         from db.database import connect
         with connect(self.tools.db_path) as conn:
             return [dict(r) for r in conn.execute("SELECT * FROM bookings WHERE status = ?", (status,))]

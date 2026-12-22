@@ -34,7 +34,7 @@ async def test_changed_details_need_a_new_confirmation(tools):
 
 
 async def test_repeating_a_finished_booking_does_not_book_again(tools):
-    run, _ = start(tools, call("create_booking", **ASHA), "Correct?", call("create_booking", **ASHA), "Booked.",
+    run, _ = start(tools, call("create_booking", **ASHA), "Correct?", call("create_booking", **ASHA),
                    call("create_booking", **ASHA), "It is already booked.")
     for line in ("book", "yes", "yes yes"):
         await run.say(line)

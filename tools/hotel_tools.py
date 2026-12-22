@@ -212,10 +212,10 @@ class HotelTools:
                     break
             conn.execute(
                 """INSERT INTO bookings (id, guest_name, phone, room_type, check_in, check_out, guests, total, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (booking_id, b["name"], b["phone"], b["room_type"], b["check_in"], b["check_out"], b["guests"],
                  b["total_with_gst"]))
-        return {"ok": True, "status": "confirmed", "booking_id": booking_id, **b}
+        return {"ok": True, "status": "pending", "booking_id": booking_id, **b}
 
     def _find(self, conn: sqlite3.Connection, booking_id: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM bookings WHERE id = ?", (clean_booking_id(booking_id),)).fetchone()
@@ -235,7 +235,7 @@ class HotelTools:
             result = {"ok": True, "booking_id": row["id"], "status": row["status"], "name": row["guest_name"],
                       "phone_ending": row["phone"][-4:], "room_type": row["room_type"],
                       **stay_dates(row["check_in"], row["check_out"]), "guests": row["guests"], "total_with_gst": row["total"]}
-            if row["status"] == "confirmed":
+            if row["status"] == "pending":
                 result["cancellation_fee_now"] = self._cancel_fee(conn, row)
             return result
 
@@ -279,8 +279,8 @@ TOOL_SCHEMAS = [
           check_in=_DAY, check_out=_DAY, guests=("integer", "")),
     _tool("get_room_price", "Total price for a stay including 12% GST.",
           room_type=_ROOM, check_in=_DAY, check_out=_DAY),
-    _tool("create_booking", "Book a room. Call once you have every detail; the first call returns a summary "
-          "to read to the guest, and calling again after they say yes saves it.",
+    _tool("create_booking", "Request a booking. Call once you have every detail; the first call returns a summary "
+          "to read to the guest, and calling again after they say yes saves the request as pending.",
           name=("string", "Name the guest gave"), phone=("string", "Phone the guest gave"),
           room_type=_ROOM, check_in=_DAY, check_out=_DAY, guests=("integer", "")),
     _tool("get_booking", "Look up a booking.", booking_id=("string", "6 digits")),

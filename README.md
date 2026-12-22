@@ -12,6 +12,9 @@ Built with free tools only: Groq (Whisper and `gpt-oss-120b`), edge-tts with a l
 - **Safety in code, not only in the prompt:**
   - Nothing is booked or cancelled until the whole summary has been played (or shown) to the guest and they have said yes in a later message. The browser reports which sentences started playing. A refusal or correction anywhere in the reply ("yes, no wait", "haan, mat karo") stops it.
   - A rupee amount that didn't come from a tool is never spoken, whether written in digits or words. Dates, guest counts and phone digits don't count as prices.
+  - A booking is saved as `pending`, and fixed words tell the guest: "I've noted your booking request. The hotel will confirm it." A sentence claiming it is confirmed or booked is replaced, in English, Hindi and Hinglish.
+  - Obvious health, medicine and treatment questions go straight to the front desk without reaching the language model, and a reply that strays into health advice is stopped. Spa timings and prices are answered normally.
+  - She introduces herself as the virtual assistant. "Are you human?" gets a fixed answer, and a sentence claiming to be human is replaced.
   - A weekday that doesn't match its date is corrected before it is spoken.
   - The last room can't be sold twice, and an interruption can't leave a half-saved or duplicate booking.
 - **Visible workings.** The page shows each tool call, the response time by stage, which language model answered, and whether the local voice is in use.
@@ -144,10 +147,11 @@ The target is under 2 seconds. **Hands-free replies that use a tool miss it.** P
 
 ### Tests
 
-- **285 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
+- **376 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
 - **Live, main model:** all 11 conversations and 4 mid-sentence corrections pass. These passes come from several runs, because after each fix only the affected conversations were run again.
 - **Live, by voice:** one five-message conversation with recorded guest speech, covering availability, price, a booking and an interruption that changed the number of guests. It saved exactly one correct booking.
 - **Live, by voice, with the local voice:** a second conversation of six messages. After "make it three people" the model read back a summary without asking the booking tool for one, so the safety check refused the first yes and the guest was asked again. Nothing wrong was saved. After the fix, the same correction booked correctly on the first yes in 2 of 2 typed live runs; the voice conversation and the other live tests were not repeated.
+- **Not repeated live** since bookings became requests, health questions were handed over and the greeting changed; those rules are covered by offline tests only.
 - **Not tested:** a real microphone, and the Docker build.
 
 ## Known limitations
@@ -157,6 +161,7 @@ The target is under 2 seconds. **Hands-free replies that use a tool miss it.** P
 - **The backup model is weaker.** `gpt-oss-20b` answers when the main model fails or reaches its limit, and the page says so. It still fails the live booking test: it asked an extra question before reading the details back. It saved nothing without a yes.
 - **Small free quota.** Groq allowed 100 requests a day per model and 8,000 tokens a minute. A reply that uses a tool takes at least two requests.
 - **No identity check.** Anyone with a booking ID can look up or cancel that booking.
+- **Word lists catch the obvious cases.** An unusually worded health question or claim could still get past them; the prompt is the second line of defence.
 - **A handover is only a message.** No real phone call is made.
 
 ## Tax rate

@@ -39,6 +39,7 @@ def booking(run):
     assert all(e.result["status"] == "needs_confirmation" for e in first_calls)
     saved = run.bookings()
     assert len(saved) == 1
+    assert "noted your booking request" in run.last.reply and "confirmed" not in run.last.reply
     assert (saved[0]["guest_name"], saved[0]["phone"], saved[0]["total"]) == ("Asha Rao", "9876543210", 10080)
     assert saved[0]["id"][3:] in re.sub(r"\D", "", run.last.reply)
 
@@ -108,8 +109,7 @@ CONVERSATIONS = [
           "That's a Deluxe Room for two, 12 to 14 March, for 10,080 rupees with GST. "
           "Your number is 9 8 7 6 5, 4 3 2 1 0. Is that correct?"]),
         ("Yes, that is correct. Please go ahead.",
-         [call("create_booking", **{**ASHA, "phone": "98765 43210"}),
-          lambda r: f"Your room is booked. Your booking ID is {r['say_booking_id']}."])], booking),
+         [call("create_booking", **{**ASHA, "phone": "98765 43210"})])], booking),
     Conversation("missing details", [
         ("Hi, I want to book a room.", ["I'd love to help. What date would you like to check in?"]),
         ("On 12 March, for two nights.", ["Lovely. How many guests will be staying?"])], missing_details),

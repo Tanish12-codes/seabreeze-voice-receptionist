@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     check_out TEXT NOT NULL,
     guests INTEGER NOT NULL,
     total INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled')),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'cancelled')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 """
@@ -76,12 +76,26 @@ def _starting_rooms(room_type: str, night: date, total: int, realistic: bool) ->
     return max(1, total - round(total * rng.uniform(0, busiest)))
 
 
+def _upgrade(conn: sqlite3.Connection) -> None:
+    """Earlier versions saved bookings as 'confirmed'. SQLite can't change a CHECK, so copy the table."""
+    old = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bookings'").fetchone()
+    if not old or "'confirmed'" not in old["sql"]:
+        return
+    columns = "id, guest_name, phone, room_type, check_in, check_out, guests, total, status, created_at"
+    conn.execute("ALTER TABLE bookings RENAME TO old_bookings")
+    conn.execute(next(s for s in SCHEMA.split(";") if "EXISTS bookings" in s))
+    values = columns.replace("status", "REPLACE(status, 'confirmed', 'pending')")
+    conn.execute(f"INSERT INTO bookings ({columns}) SELECT {values} FROM old_bookings")
+    conn.execute("DROP TABLE old_bookings")
+
+
 def ensure_seeded(path: Path | str, today: date | None = None, realistic: bool = True) -> None:
     """Create anything missing and roll the 60-day window forward. Safe to call on
     every start: existing nights and bookings are left alone."""
     today = today or hotel_today()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with connect(path, write=True) as conn:
+        _upgrade(conn)
         for statement in SCHEMA.split(";"):
             if statement.strip():
                 conn.execute(statement)

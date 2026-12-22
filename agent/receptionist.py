@@ -5,6 +5,9 @@ Rules that matter are enforced here in code, not only in the prompt:
   turn and has now said yes, with no refusal or correction;
 - a spoken price must have come from a tool result;
 - a spoken weekday must match its date;
+- a booking is never called confirmed: it is saved as pending, and fixed words say so;
+- health questions go to a person and are never answered;
+- she never claims to be human;
 - the system prompt is never read out.
 """
 import asyncio
@@ -16,6 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
+from agent.guards import asks_if_human, claims_confirmed, claims_human, is_medical
 from agent.llm import Chunk, GroqLLM, LLMError, ToolCall, shared_llm
 from agent.prompt import LANGUAGE, RULES, build_system_prompt
 from agent.money import amounts, quotable
@@ -43,6 +47,26 @@ LINES: dict[str, dict[Lang, str]] = {
         "en": "I can't share that, but I'm happy to help with your stay.",
         "hi": "यह मैं नहीं बता सकती, पर आपके ठहरने में ज़रूर मदद कर सकती हूँ।",
         "hinglish": "Yeh main share nahi kar sakti, par aapke stay mein zaroor madad karungi."},
+    "noted": {
+        "en": "I've noted your booking request. The hotel will confirm it.",
+        "hi": "मैंने आपकी बुकिंग रिक्वेस्ट नोट कर ली है। होटल इसे कन्फर्म करेगा।",
+        "hinglish": "Maine aapki booking request note kar li hai. Hotel ise confirm karega."},
+    "booking_id": {
+        "en": "Your booking ID is {id}.",
+        "hi": "आपकी बुकिंग आईडी {id} है।",
+        "hinglish": "Aapki booking ID {id} hai."},
+    "not_saved": {
+        "en": "I haven't saved a booking request yet. Would you like me to note one for you?",
+        "hi": "मैंने अभी कोई बुकिंग रिक्वेस्ट सेव नहीं की है। क्या मैं आपके लिए नोट करूँ?",
+        "hinglish": "Maine abhi koi booking request save nahi ki hai. Kya main aapke liye note karoon?"},
+    "medical": {
+        "en": "I can't advise on health matters. I'm connecting you to our front desk now.",
+        "hi": "सेहत से जुड़ी सलाह मैं नहीं दे सकती। मैं आपको अभी फ्रंट डेस्क से जोड़ रही हूँ।",
+        "hinglish": "Health se judi salah main nahi de sakti. Main aapko abhi front desk se connect kar rahi hoon."},
+    "identity": {
+        "en": "I'm Maya, the resort's virtual assistant, not a person. How may I help with your stay?",
+        "hi": "मैं माया हूँ, रिज़ॉर्ट की वर्चुअल असिस्टेंट, कोई इंसान नहीं। मैं आपकी क्या मदद करूँ?",
+        "hinglish": "Main Maya hoon, resort ki virtual assistant, koi insaan nahi. Main aapki kya madad karoon?"},
 }
 
 
@@ -70,13 +94,14 @@ class GroqReceptionist:
         self._last_text = ""                          # the guest's latest message
         self._resent = False                          # it repeats the message before it
         self._pending: Pending | None = None
+        self._noted = False                           # the latest booking discussed is saved as pending
         self._drafting = False                        # a booking was summarised but not saved yet
         self._booked: dict[str, tuple[tuple, dict]] = {}   # booking ID -> (action, result) in this conversation
         self._cancelled: dict[tuple, dict] = {}
         self._said: list[tuple[dict, list[str]]] = []      # latest turn: each message and its sentences
 
     def greeting(self) -> str:
-        return "Namaste, welcome to Seabreeze Resort, Goa! I'm Maya. How may I help you today?"
+        return "Namaste, welcome to Seabreeze Resort, Goa! I'm Maya, the virtual assistant. How may I help you?"
 
     def heard(self) -> None:
         if self._pending and self._pending.turn == self._turn_no:
@@ -112,20 +137,37 @@ class GroqReceptionist:
         handoff, error, completed = False, None, False
         self._said = said = []
 
+        def fixed(*sentences: str) -> list[SentenceEvent]:
+            """Words chosen by code, not by the LLM."""
+            nonlocal first_ms
+            first_ms = first_ms or elapsed()
+            spoken.extend(sentences)
+            unsaved.extend(sentences)
+            return [SentenceEvent(s, lang) for s in sentences]
+
         try:
             try:
-                for round_no in range(MAX_ROUNDS):
+                medical = is_medical(user_text)
+                identity = not medical and asks_if_human(user_text)
+                if identity:
+                    for event in fixed(LINES["identity"][lang]):
+                        yield event
+                for round_no in range(0 if medical or identity else MAX_ROUNDS):
                     calls: list[ToolCall] = []
                     stream = self._llm.stream(self._messages(turn, lang), TOOL_SCHEMAS,
                                               allow_tools=round_no < MAX_ROUNDS - 1)
                     async for sentence in _sentences(stream, calls):
+                        if is_medical(sentence, from_guest=False):
+                            log.warning("Stopped a health answer: %s", sentence)
+                            medical = True
+                            break
                         sentence = self._safe(sentence, lang, spoken)
                         if sentence:
                             first_ms = first_ms or elapsed()
                             spoken.append(sentence)
                             unsaved.append(sentence)
                             yield SentenceEvent(sentence, detect_language(sentence, lang))
-                    if not calls:
+                    if medical or not calls:
                         break
 
                     for call in calls:
@@ -147,6 +189,19 @@ class GroqReceptionist:
                     turn.extend(results)
                     unsaved.clear()
                     for event in events:
+                        yield event
+                    saved = next((e.result["booking_id"] for e in events if e.name == "create_booking"
+                                  and e.result.get("status") == "pending"), None)
+                    if saved:
+                        for event in fixed(*_noted(lang, saved)):
+                            yield event
+                        break
+                if medical:
+                    yield ToolStartEvent("transfer_to_human")
+                    args = {"reason": f"Health question: {user_text}"}
+                    handoff = True
+                    yield ToolEvent("transfer_to_human", args, self._tools.call("transfer_to_human", args), 0.0)
+                    for event in fixed(LINES["medical"][lang]):
                         yield event
                 if not spoken:
                     error = "empty reply"
@@ -191,6 +246,10 @@ class GroqReceptionist:
             problem = "price"
         elif leaks(sentence, RULES):
             problem = "private"
+        elif claims_human(sentence):
+            problem = "identity"
+        elif claims_confirmed(sentence):
+            problem = "noted" if self._noted else "not_saved"
         if not problem:
             return sentence
         log.warning("Blocked a sentence (%s): %s", problem, sentence)
@@ -217,6 +276,8 @@ class GroqReceptionist:
                 if self._drafting and call.name in ("check_availability", "get_room_price") and result["ok"]:
                     result = {**result, "note": "If the guest is changing the booking you summarised, call "
                               "create_booking with the new details now. Don't read back a summary without it."}
+        if result.get("status") in ("pending", "cancelled"):
+            self._noted = result["status"] == "pending"
         return ToolEvent(call.name, args, result, (time.perf_counter() - start) * 1000)
 
     def _confirm_first(self, name: str, args: dict) -> dict:
@@ -269,6 +330,12 @@ class GroqReceptionist:
                 return {"ok": False, "error": f"The guest already has booking {booking_id} for this room and dates. "
                         "To change it, cancel it first. For an extra room, offer transfer_to_human."}
         return None
+
+
+def _noted(lang: Lang, booking_id: str) -> list[str]:
+    """What the guest hears when a request is saved, one sentence at a time."""
+    line = LINES["noted"][lang] + " " + LINES["booking_id"][lang].format(id=" ".join(booking_id[3:]))
+    return re.findall(r"\S.*?[.।](?=\s|$)", line)
 
 
 async def _sentences(stream: AsyncIterator[Chunk], calls: list[ToolCall]) -> AsyncIterator[str]:

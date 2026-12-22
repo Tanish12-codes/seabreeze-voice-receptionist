@@ -20,7 +20,7 @@ SUMMARY = "Deluxe Room, 10,080 rupees. Is that correct?"
 # 1. A summary the guest never heard can't be agreed to
 
 async def test_summary_that_was_generated_but_not_heard_cannot_be_agreed_to(tools):
-    run = start(tools, BOOK, SUMMARY, BOOK, SUMMARY, BOOK, "Booked.")
+    run = start(tools, BOOK, SUMMARY, BOOK, SUMMARY, BOOK)
     await run.say("book it", heard=False)   # the agent finished, but playback was cut off
     await run.say("yes")
     assert not run.bookings()
@@ -71,7 +71,7 @@ async def test_refusal_does_not_cancel(tools, text):
 
 
 async def test_price_in_hindi_is_not_mistaken_for_a_refusal(tools):
-    run = start(tools, BOOK, SUMMARY, BOOK, "बुकिंग हो गई है।")
+    run = start(tools, BOOK, SUMMARY, BOOK)
     await run.say("book it")
     await run.say("हाँ, कीमत ठीक है")   # कीमत contains मत
     assert len(run.bookings()) == 1
@@ -89,12 +89,12 @@ async def test_yes_cancel_it_still_cancels(tools):
 # 3. Booking again after a cancellation is a new booking
 
 async def test_booking_the_same_stay_after_cancelling_it(tools):
-    run = start(tools, BOOK, SUMMARY, BOOK, "Booked.")
+    run = start(tools, BOOK, SUMMARY, BOOK)
     await run.say("book it")
     await run.say("yes")
     first = run.bookings()[0]["id"]
     cancel = call("cancel_booking", booking_id=first)
-    run.agent._llm.steps += [cancel, "Shall I cancel?", cancel, "Cancelled.", BOOK, SUMMARY, BOOK, "Booked again."]
+    run.agent._llm.steps += [cancel, "Shall I cancel?", cancel, "Cancelled.", BOOK, SUMMARY, BOOK]
     for line in ("cancel it please", "yes", "sorry, book the same again", "yes"):
         await run.say(line)
     assert [b["id"] for b in run.bookings("cancelled")] == [first]
@@ -163,7 +163,7 @@ def test_amounts_in_words():
     {"guests": 1}])
 async def test_repeating_a_booking_with_slightly_different_details_does_not_book_twice(tools, changes):
     again = call("create_booking", **{**ASHA, **changes})
-    run = start(tools, BOOK, SUMMARY, BOOK, "Booked.", again, "All set.", again, "All set.")
+    run = start(tools, BOOK, SUMMARY, BOOK, again, "All set.", again, "All set.")
     for line in ("book it", "yes", "yes please confirm", "yes"):
         await run.say(line)
     assert len(run.bookings()) == 1
@@ -194,14 +194,14 @@ async def test_tool_start_comes_before_the_tool_runs(tools):
 
 async def test_checking_again_after_a_summary_reminds_the_model_to_get_a_new_one(tools):
     check = call("check_availability", room_type="Deluxe Room", **STAY, guests=1)
-    run = start(tools, check, "It is free.", BOOK, SUMMARY, check, "One guest, then.", BOOK, SUMMARY, BOOK, "Booked.",
+    run = start(tools, check, "It is free.", BOOK, SUMMARY, check, "One guest, then.", BOOK, SUMMARY, BOOK,
                 check, "It is free.")
     first = await run.say("is it free?")
     await run.say("book it")
     changed = await run.say("wait, make it one person")
     assert "note" not in first.tools[0].result
     assert "create_booking" in changed.tools[0].result["note"]
-    await run.say("so book it")
+    await run.say("could you do that?")
     await run.say("yes")
     assert len(run.bookings()) == 1
     assert "note" not in (await run.say("is another one free?")).tools[0].result

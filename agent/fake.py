@@ -11,7 +11,7 @@ class FakeAgent:
         self.delay = delay
 
     def greeting(self) -> str:
-        return "Namaste, welcome to Seabreeze Resort, Goa! How may I help you today?"
+        return "Namaste, welcome to Seabreeze Resort, Goa! I'm Maya, the virtual assistant. How may I help you?"
 
     def reset(self) -> None:
         pass

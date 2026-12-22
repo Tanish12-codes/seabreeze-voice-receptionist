@@ -154,8 +154,9 @@ The target is under 2 seconds. **Hands-free replies that use a tool miss it.** P
 - **Live, main model:** all 11 conversations and 4 mid-sentence corrections pass. These passes come from several runs, because after each fix only the affected conversations were run again.
 - **Live, by voice:** one five-message conversation with recorded guest speech, covering availability, price, a booking and an interruption that changed the number of guests. It saved exactly one correct booking.
 - **Live, by voice, with the local voice:** a second conversation of six messages. After "make it three people" the model read back a summary without asking the booking tool for one, so the safety check refused the first yes and the guest was asked again. Nothing wrong was saved. After the fix, the same correction booked correctly on the first yes in 2 of 2 typed live runs; the voice conversation and the other live tests were not repeated.
-- **Not repeated live** since bookings became requests, health questions were handed over, the greeting changed and code began reading out the summary; those rules are covered by offline tests only.
-- **Not tested:** a real microphone, and the Docker build.
+- **Live, with a real microphone:** one recorded five-message conversation after bookings became requests and code began reading out the summary. Availability, an interruption that changed the number of guests, the yes, the saved request and the handover of a health question all worked. Speech recognition made mistakes: "Wait, make it three people" was partly heard as Hindi, so the second summary was in Hindi although English was selected. The first answer took about 4.5 seconds. In an earlier take with the language on Auto, English was misheard as Hindi several times and the booking was not completed.
+- **Not repeated live** since those rules changed: the 11 typed conversations and cancelling a booking. They are covered by offline tests only.
+- **Not tested:** the Docker build.
 
 ## Known limitations
 

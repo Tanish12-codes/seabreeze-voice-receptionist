@@ -2,7 +2,7 @@
 
 A voice AI receptionist for a fictional hotel, **Seabreeze Resort, Goa**. A guest talks into the browser; the agent listens, answers aloud in English, Hindi or Hinglish, and takes real actions: checks availability, quotes prices, and makes or cancels bookings in a database.
 
-Built with free tools only: Groq (Whisper and `gpt-oss-120b`), edge-tts, FastAPI, SQLite, FAISS and BM25.
+Built with free tools only: Groq (Whisper and `gpt-oss-120b`), edge-tts with a local Piper voice as backup, FastAPI, SQLite, FAISS and BM25.
 
 ## What it does
 
@@ -10,11 +10,11 @@ Built with free tools only: Groq (Whisper and `gpt-oss-120b`), edge-tts, FastAPI
 - **Tool calling.** Seven tools cover availability, prices, bookings, hotel questions and handing over to a person.
 - **Grounded answers.** Prices come from the database and policies from a hybrid search over the hotel FAQ.
 - **Safety in code, not only in the prompt:**
-  - Nothing is booked or cancelled until the guest has been given a summary and has said yes in a later message.
-  - A rupee amount that didn't come from a tool is never spoken.
+  - Nothing is booked or cancelled until the whole summary has been played (or shown) to the guest and they have said yes in a later message. The browser reports which sentences started playing. A refusal or correction anywhere in the reply ("yes, no wait", "haan, mat karo") stops it.
+  - A rupee amount that didn't come from a tool is never spoken, whether written in digits or words. Dates, guest counts and phone digits don't count as prices.
   - A weekday that doesn't match its date is corrected before it is spoken.
   - The last room can't be sold twice, and an interruption can't leave a half-saved or duplicate booking.
-- **Visible workings.** The page shows each tool call, the response time by stage, and which language model answered.
+- **Visible workings.** The page shows each tool call, the response time by stage, which language model answered, and whether the local voice is in use.
 
 ## Architecture
 
@@ -34,7 +34,7 @@ flowchart LR
         RAG[Hybrid search<br/>FAISS + BM25 + RRF]
     end
     VAD -->|WAV| WS --> STT --> Agent
-    Agent -->|sentences| TTS -->|MP3 stream| Player
+    Agent -->|sentences| TTS -->|audio| Player
     Agent -->|events| UI
     Agent <--> Tools
     Tools --> DB[(SQLite<br/>rooms and bookings)]
@@ -42,6 +42,7 @@ flowchart LR
     STT <--> Whisper[Groq Whisper]
     Agent <--> LLM[Groq gpt-oss-120b<br/>backup: gpt-oss-20b]
     TTS <--> Edge[edge-tts]
+    TTS <-->|if slow or down| Piper[Piper, on this computer]
 ```
 
 | Folder | Contents |
@@ -77,7 +78,9 @@ Put your key in `.env`, then:
 python app.py
 ```
 
-Open http://localhost:7860 and choose **Start talking**, or **Type instead**. The database is created on first start, and the first start also downloads the search model (about 90 MB).
+Open http://localhost:7860 and choose **Start talking**, or **Type instead**. The database is created on first start, and the first start also downloads the search model (about 90 MB) and the backup voices (about 130 MB).
+
+To use only the local voice, set `TTS_ENGINE=local` in `.env`.
 
 | Command | Purpose |
 |---|---|
@@ -127,24 +130,38 @@ Measured on 2026-12-22 on a laptop in India, on Groq's free tier, each stage on 
 
 - The speech-to-text p95 is mostly one slow first call (1,161 ms), which opens the connection.
 - The language model figures come from typed test conversations. They leave out the first hotel search of each test run, which waited about 16 s for the search model to load; the app loads it at startup.
-- **There is no end-to-end figure yet.** edge-tts was failing or slow during the live voice test, so few replies were audible. In earlier tests with the scripted agent, the first audio took 590 ms (p50, 20 turns).
 - The page's own total runs from the end of the guest's speech to the audible reply and **includes the end-of-speech pause**. `/latency` reports p50 and p95 for the running server.
 
-The target is under 2 seconds. Adding the p50 stages gives about 1.9 s for a simple reply and 2.5 s for one that uses a tool, so tool replies are expected to miss it.
+**End to end**, in one live hands-free conversation with recorded guest speech and the local voice. All 6 replies used a tool:
+
+| | Turns | p50 | p95 |
+|---|---|---|---|
+| Hands-free, end of speech to audible reply | 6 | 2,341 ms | 3,415 ms |
+| Push-to-talk, **estimated** by removing the 610 ms pause | 6 | about 1,730 ms | about 2,800 ms |
+| Local voice alone, first sentence | 6 | 221 ms | 348 ms |
+
+The target is under 2 seconds. **Hands-free replies that use a tool miss it.** Push-to-talk needs no end-of-speech pause, so it should meet the target on a typical turn, but it hasn't been measured separately. In the slowest turn the model took 1.7 s and "Let me check that for you" played first, at 2.4 s. Six turns are too few for a reliable p95.
 
 ### Tests
 
-- **220 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
+- **285 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
 - **Live, main model:** all 11 conversations and 4 mid-sentence corrections pass. These passes come from several runs, because after each fix only the affected conversations were run again.
 - **Live, by voice:** one five-message conversation with recorded guest speech, covering availability, price, a booking and an interruption that changed the number of guests. It saved exactly one correct booking.
+- **Live, by voice, with the local voice:** a second conversation of six messages. After "make it three people" the model read back a summary without asking the booking tool for one, so the safety check refused the first yes and the guest was asked again. Nothing wrong was saved. After the fix, the same correction booked correctly on the first yes in 2 of 2 typed live runs; the voice conversation and the other live tests were not repeated.
+- **Not tested:** a real microphone, and the Docker build.
 
 ## Known limitations
 
-- **edge-tts is an unofficial service** and can be slow or unavailable, as it was during the voice test. The browser's own voice then takes over, which sounds less natural and depends on the voices installed. A local voice model would remove this risk.
+- **edge-tts is an unofficial service** and can be slow or unavailable, as it was during one voice test. The local Piper voice then takes over for two minutes at a time, so the voice changes. If Piper is missing too, the browser's own voice is used.
+- **The local voice is a compromise.** English is a British voice, not an Indian one. Hinglish uses the Hindi voice with common words rewritten in Devanagari; less common words may be mispronounced.
 - **The backup model is weaker.** `gpt-oss-20b` answers when the main model fails or reaches its limit, and the page says so. It still fails the live booking test: it asked an extra question before reading the details back. It saved nothing without a yes.
 - **Small free quota.** Groq allowed 100 requests a day per model and 8,000 tokens a minute. A reply that uses a tool takes at least two requests.
 - **No identity check.** Anyone with a booking ID can look up or cancel that booking.
 - **A handover is only a message.** No real phone call is made.
+
+## Tax rate
+
+Prices add **12% GST, as specified in the brief**. India's actual hotel rates have been different since 22 September 2025: 5% for rooms up to ₹7,500 a night and 18% above that. The rate is `GST_PERCENT` in `tools/hotel_tools.py`.
 
 ## Hosting
 
@@ -152,4 +169,8 @@ Creating a Docker Space on Hugging Face now needs a paid plan, and this app does
 
 ## Credits
 
-Speech detection uses [Silero VAD](https://github.com/snakers4/silero-vad) through [ricky0123/vad](https://github.com/ricky0123/vad) and ONNX Runtime Web; see `static/vendor/README.txt`. The hotel, its address and its phone number are fictional.
+Speech detection uses [Silero VAD](https://github.com/snakers4/silero-vad) through [ricky0123/vad](https://github.com/ricky0123/vad) and ONNX Runtime Web; see `static/vendor/README.txt`.
+
+The backup voice uses [Piper](https://github.com/OHF-Voice/piper1-gpl) (GPL-3.0) with two [voice models](https://huggingface.co/rhasspy/piper-voices): Cori for English (CC BY 4.0) and Priyamvada for Hindi (CC BY-NC-SA 4.0, **non-commercial use only**). They are downloaded when the app first starts and are not part of this repository.
+
+ The hotel, its address and its phone number are fictional.

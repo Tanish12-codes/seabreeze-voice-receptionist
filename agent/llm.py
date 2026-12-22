@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Any, AsyncIterator, Union
 
 import groq
+import httpx
 
 from config import settings
 
@@ -33,8 +34,11 @@ class GroqLLM:
             self.models.append(settings.llm_fallback_model)
         self.model = self.models[0]  # the model that answered last
         self._resting: dict[str, float] = {}  # rate-limited model -> when to try it again
-        self._client = groq.AsyncGroq(api_key=settings.groq_api_key, max_retries=0, timeout=10.0) \
-            if settings.groq_api_key else None
+        # Idle connections close after 5 s by default, less than a normal gap between turns.
+        limits = httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=120)
+        self._client = groq.AsyncGroq(
+            api_key=settings.groq_api_key, max_retries=0, timeout=10.0,
+            http_client=groq.DefaultAsyncHttpxClient(limits=limits)) if settings.groq_api_key else None
 
     async def close(self) -> None:
         if self._client:

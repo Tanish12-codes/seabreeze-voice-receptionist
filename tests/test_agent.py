@@ -3,10 +3,11 @@ from datetime import date
 import pytest
 
 from agent.llm import LLMError
+from agent.money import amounts
 from agent.prompt import RULES, build_system_prompt
 from agent.receptionist import MAX_ROUNDS, GroqReceptionist
-from agent.text import SentenceSplitter, amounts, detect_language, fix_weekdays, leaks
-from contracts import SentenceEvent
+from agent.text import SentenceSplitter, detect_language, fix_weekdays, leaks
+from contracts import SentenceEvent, ToolEvent
 from tests.conversations import ASHA, STAY
 from tests.fakes import Run, ScriptedLLM, call
 
@@ -101,7 +102,9 @@ async def test_interruption_keeps_valid_memory(tools):
 async def test_interruption_right_after_a_tool_runs(tools):
     run, _ = start(tools, call("get_room_price", room_type="Deluxe Room", **STAY), "Sure, go on please.")
     stream = run.agent.stream_reply("price?")
-    await anext(stream)
+    async for event in stream:
+        if isinstance(event, ToolEvent):
+            break
     await stream.aclose()
     assert (await run.say("wait")).done.error is None
 

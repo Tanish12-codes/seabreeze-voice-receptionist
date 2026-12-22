@@ -91,7 +91,7 @@ export class Player {
     for (let seq = 0; ; seq++) {
       const ready = () => {
         const l = this.lines[seq];
-        return (l && (l.speak || l.ended || l.bytes >= FIRST_BYTES)) || (this.count !== null && seq >= this.count);
+        return (l && (l.speak || l.ended || (!isWav(l) && l.bytes >= FIRST_BYTES))) || (this.count !== null && seq >= this.count);
       };
       if (!(await this.until(run, ready))) return;
       if (this.count !== null && seq >= this.count) break;
@@ -110,10 +110,10 @@ export class Player {
   async playAudio(run, seq, line) {
     let position = 0, decoded = 0, started = false;
     for (;;) {
-      const enough = () => line.ended || line.speak || line.bytes - decoded >= (started ? MORE_BYTES : FIRST_BYTES);
+      const enough = () => line.ended || line.speak || !isWav(line) && line.bytes - decoded >= (started ? MORE_BYTES : FIRST_BYTES);
       if (!(await this.until(run, enough))) return false;
       const last = line.ended || line.speak;
-      const size = Math.floor(line.bytes / MP3_FRAME) * MP3_FRAME;
+      const size = isWav(line) ? line.bytes : Math.floor(line.bytes / MP3_FRAME) * MP3_FRAME;
       if (!size) return false;
       let buffer;
       try {
@@ -184,6 +184,9 @@ export class Player {
     if (!spoken) this.onSilent(seq);
   }
 }
+
+// The backup voice sends a whole sentence as one WAV, which can only be decoded when complete.
+const isWav = (line) => line.chunks[0]?.[0] === 0x52 && line.chunks[0][1] === 0x49;
 
 function joined(chunks, size) {
   const all = new Uint8Array(size);

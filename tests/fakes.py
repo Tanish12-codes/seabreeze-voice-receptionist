@@ -62,11 +62,14 @@ class Run:
     tools: object
     turns: list[Turn] = field(default_factory=list)
 
-    async def say(self, text):
+    async def say(self, text, heard=True):
+        """`heard`: whether the reply was played to the guest."""
         events = [e async for e in self.agent.stream_reply(text)]
         assert isinstance(events[-1], DoneEvent)
         self.turns.append(Turn(text, events[-1].text, [e for e in events if isinstance(e, ToolEvent)],
                                [e for e in events if isinstance(e, SentenceEvent)], events[-1]))
+        if heard and hasattr(self.agent, "heard"):
+            self.agent.heard()
         return self.turns[-1]
 
     @property

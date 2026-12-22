@@ -31,6 +31,7 @@ async def main() -> None:
             elif isinstance(event, DoneEvent):
                 print(f"  [{event.model}: first sentence {event.llm_first_sentence_ms:.0f} ms, "
                       f"total {event.llm_total_ms:.0f} ms{', ERROR: ' + event.error if event.error else ''}]\n")
+        agent.heard()   # everything was printed
 
 
 if __name__ == "__main__":

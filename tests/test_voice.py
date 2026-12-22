@@ -11,6 +11,7 @@ import pytest
 
 from config import settings
 from voice import stt, tts
+from voice.local import to_hindi_script
 from voice.spoken import number, spoken
 
 
@@ -234,3 +235,58 @@ async def test_live_stt():
         w.writeframes(pcm)
     r = await stt.transcribe(out.getvalue())
     assert r.problem is None and r.lang == "hi" and "कमरा" in r.text
+
+
+class FakeLocal:
+    def __init__(self, ready=True):
+        self.is_ready, self.said = ready, []
+
+    def load(self):
+        pass
+
+    def ready(self, lang):
+        return self.is_ready
+
+    async def say(self, text, lang):
+        self.said.append((text, lang))
+        return b"RIFFwav"
+
+
+async def test_local_voice_takes_over_and_stays(monkeypatch):
+    monkeypatch.setattr(tts, "SWITCH_AFTER_S", 0.02)
+    edge, local = FakeEdge([None], [b"never reached"]), FakeLocal()
+    speaker = tts.Speaker(edge, local)
+    assert await speak(speaker) == b"RIFFwav"   # too slow, so no second attempt
+    assert await speak(speaker) == b"RIFFwav"   # and no waiting the next time
+    assert len(edge.calls) == 1 and len(local.said) == 2
+
+
+async def test_local_voice_is_not_used_when_edge_works():
+    local = FakeLocal()
+    assert await speak(tts.Speaker(FakeEdge([b"abc"]), local)) == b"abc"
+    assert not local.said
+
+
+async def test_without_a_local_voice_the_browser_is_asked():
+    speaker = tts.Speaker(FakeEdge([OSError()], [OSError()]), FakeLocal(ready=False))
+    with pytest.raises(tts.TTSUnavailable):
+        await speak(speaker)
+
+
+async def test_local_only_never_calls_edge():
+    edge = FakeEdge()
+    speaker = tts.Speaker(edge, FakeLocal(), local_only=True)
+    await speaker.prepare([("Hello.", "en")])
+    assert await speak(speaker) == b"RIFFwav" and not edge.calls
+
+
+async def test_local_lines_are_not_kept_as_prepared():
+    speaker = tts.Speaker(FakeEdge([OSError()]), FakeLocal())
+    await speaker.prepare([("Hello.", "en")])
+    assert not speaker._ready
+
+
+def test_hinglish_words_are_written_in_hindi_for_the_local_voice():
+    assert to_hindi_script("Ji haan, Deluxe Room available hai.") == "जी हाँ, Deluxe Room available है."
+    assert to_hindi_script("ten thousand eighty-five rupees") == "दस हज़ार पचासी रुपये"
+    assert to_hindi_script("Sea-View Suite") == "Sea-View Suite"

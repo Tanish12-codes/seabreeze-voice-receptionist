@@ -44,6 +44,7 @@ const player = new Player({
   onLine: (seq, at) => {
     if (!turn) return;
     turn.lines[seq]?.classList.remove("unspoken");
+    send("heard", { turn: turn.id, seq });
     if (mic) mic.paused = player.systemVoice;   // echo cancellation can't hear the system voice
     turn.audibleAt ??= at;
     if (seq === turn.filler) turn.fillerAt = at;
@@ -53,6 +54,7 @@ const player = new Player({
   },
   onSilent: (seq) => {
     turn?.lines[seq]?.classList.remove("unspoken");
+    if (turn) send("heard", { turn: turn.id, seq });   // shown, which is all we can do
     notice("The voice service isn't responding, so this reply is shown as text only.");
   },
   onIdle: () => { if (mic) mic.paused = false; turn = null; rest(); },
@@ -154,7 +156,7 @@ function onMessage(m) {
     case "notice": notice(m.message); break;
     case "done":
       turn.latency = m.latency;
-      if (m.model) showModel(m.model, m.backup);
+      if (m.model || m.backup_voice) showModel(m.model, m.backup, m.backup_voice);
       if (m.handoff) { $("handoff").hidden = false; scrollDown(); }
       reportLatency();
       player.finish(m.sentences ?? 0);
@@ -162,10 +164,11 @@ function onMessage(m) {
   }
 }
 
-function showModel(name, backup) {
+function showModel(name, backup, backupVoice) {
   const short = name.split("/").pop();
-  $("model").textContent = backup ? `Backup model in use: ${short}. The main model is unavailable or at its limit.`
-    : `Answered by ${short}`;
+  const model = backup ? `Backup model in use: ${short}. The main model is unavailable or at its limit.`
+    : name && `Answered by ${short}`;
+  $("model").textContent = [model, backupVoice && "Local voice in use"].filter(Boolean).join(" · ");
   $("model").classList.toggle("backup", backup);
   $("model").hidden = false;
 }
@@ -195,6 +198,8 @@ function cutTurn() {
 
 function sendText(text) {
   const from = performance.now();
+  // Someone typing has read the whole reply, so they needn't wait for it to be spoken.
+  if (turn?.latency) turn.lines.forEach((_, seq) => send("heard", { turn: turn.id, seq }));
   const guest = addTurn("guest", "You", text);
   send("text", { turn: beginTurn("text", { from, wait: 0, guest }), text });
 }

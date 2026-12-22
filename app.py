@@ -7,6 +7,7 @@ import os
 import time
 from collections import defaultdict, deque
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -16,10 +17,11 @@ from fastapi.staticfiles import StaticFiles
 
 from agent import create_agent
 from config import ROOT, settings
-from contracts import DoneEvent, SentenceEvent, ToolEvent, TurnLatency
+from contracts import DoneEvent, SentenceEvent, ToolEvent, ToolStartEvent, TurnLatency
 from voice import stt
 from voice.spoken import spoken
-from voice.tts import Speaker, TTSUnavailable
+from voice.local import LocalVoice
+from voice.tts import Speaker, TTSUnavailable, is_wav
 
 log = logging.getLogger("seabreeze.app")
 
@@ -30,7 +32,7 @@ PARALLEL_TTS = 3
 SILENCE_MS = int(os.getenv("VAD_SILENCE_MS", "600"))   # pause that ends a spoken turn
 FILLER_AFTER_S = 0.8   # a tool has run, but no answer has followed for this long
 
-speaker = Speaker()   # shared, so every guest benefits when it notices an outage
+speaker = Speaker(local=LocalVoice(), local_only=os.getenv("TTS_ENGINE", "auto") == "local")   # shared, so every guest benefits when it notices an outage
 
 QUIET_PROBLEMS = {"silence", "too_short"}   # nothing was said, so say nothing back
 SORRY = {
@@ -48,6 +50,23 @@ PARTS = ("wait", "stt", "llm", "tts", "filler", "total")
 history: dict[str, deque] = defaultdict(lambda: deque(maxlen=500))   # finished turns by kind, in ms
 
 
+@dataclass
+class Reply:
+    """One reply from the agent, and which of its sentences the guest has heard."""
+    turn: int
+    lines: list[tuple[str, bool]] = field(default_factory=list)   # (text, is it a filler)
+    heard: set[int] = field(default_factory=set)
+    finished: bool = False
+    backup_voice: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return self.finished and len(self.heard) == len(self.lines)
+
+    def played(self) -> list[str]:
+        return [text for seq, (text, filler) in enumerate(self.lines) if seq in self.heard and not filler]
+
+
 class Session:
     """One guest connection: one agent, and at most one turn running."""
 
@@ -57,6 +76,7 @@ class Session:
         self.task: asyncio.Task | None = None
         self.lang = "en"
         self.latency: dict[int, TurnLatency] = {}
+        self.latest: Reply | None = None
 
     async def send(self, type_: str, turn: int, **data: Any) -> None:
         await self.ws.send_json({"type": type_, "turn": turn, **data})
@@ -117,11 +137,25 @@ class Session:
             await self.begin(turn, self.greet(turn))
         elif kind == "latency":
             self.on_latency(turn, m)
+        elif kind == "heard":
+            if type(m.get("seq")) is not int or m["seq"] < 0:
+                await self.reject("bad_message", "The desk received a message it couldn't read.")
+            else:
+                self.on_heard(turn, m["seq"])
         else:
             await self.reject("bad_message", "The desk received a message it couldn't read.")
 
     async def reject(self, code: str, message: str) -> None:
         await self.send("notice", 0, code=code, message=message)
+
+    def on_heard(self, turn: int, seq: int) -> None:
+        """The browser started playing a sentence. The agent accepts a yes only to a summary
+        that was heard in full."""
+        r = self.latest
+        if r and r.turn == turn and seq < len(r.lines) and seq not in r.heard:
+            r.heard.add(seq)
+            if r.complete:
+                self.agent.heard()
 
     def on_latency(self, turn: int, m: dict[str, Any]) -> None:
         """The browser reports when the reply became audible; record the whole turn once."""
@@ -148,6 +182,9 @@ class Session:
         if task and not task.done():
             task.cancel()
             await asyncio.wait([task])
+        reply, self.latest = self.latest, None
+        if reply and not reply.complete and any(not filler for _, filler in reply.lines):
+            self.agent.interrupted(reply.played())
 
     async def guard(self, turn: int, work: Any) -> None:
         try:
@@ -216,13 +253,17 @@ class Session:
         filler: asyncio.Task | None = None
         answering = asyncio.Event()
         seq = 0
+        reply = Reply(turn)
+        if filler_lang:
+            self.latest = reply
 
         async def add(line: SentenceEvent, timing: TurnLatency | None = None, is_filler: bool = False) -> None:
             nonlocal seq
             async with order:
+                reply.lines.append((line.text, is_filler))
                 await self.send("sentence", turn, seq=seq, text=line.text, lang=line.lang, filler=is_filler)
                 audio: asyncio.Queue = asyncio.Queue()
-                group.create_task(self.synthesize(line, audio, slots, timing))
+                group.create_task(self.synthesize(line, audio, slots, timing, reply))
                 lines.put_nowait((seq, line, audio))
                 seq += 1
 
@@ -241,6 +282,9 @@ class Session:
                         timing = None if answering.is_set() else latency
                         answering.set()
                         await add(event, timing)
+                    elif isinstance(event, ToolStartEvent):
+                        if filler_lang and not filler and not answering.is_set():
+                            filler = group.create_task(fill())
                     elif isinstance(event, ToolEvent):
                         await self.ws.send_text(json.dumps(
                             {"type": "tool", "turn": turn, "name": event.name, "args": event.args,
@@ -257,17 +301,20 @@ class Session:
                       and done.model == settings.llm_fallback_model)
         if backup:
             log.warning("turn %d was answered by the backup model %s", turn, done.model)
+        reply.finished = True
+        if filler_lang and reply.complete:   # the last sentence started playing before we got here
+            self.agent.heard()
         if filler_lang and done:
             latency.llm_ms = done.llm_first_sentence_ms
             self.latency = {turn: latency}
         await self.send("done", turn, sentences=seq, handoff=bool(done and done.handoff),
                         error=done.error if done else "no final event",
-                        model=done.model if done else "", backup=backup,
+                        model=done.model if done else "", backup=backup, backup_voice=reply.backup_voice,
                         latency={"stt_ms": latency.stt_ms, "llm_ms": latency.llm_ms,
                                  "tts_ms": latency.tts_ms} if filler_lang else {})
 
     async def synthesize(self, line: SentenceEvent, audio: asyncio.Queue, slots: asyncio.Semaphore,
-                         latency: TurnLatency | None) -> None:
+                         latency: TurnLatency | None, reply: Reply) -> None:
         """`latency` is given for the first sentence of the answer: that is the wait the guest notices."""
         start = time.perf_counter()
         async with slots:
@@ -276,6 +323,7 @@ class Session:
                     async for chunk in chunks:
                         if latency and latency.tts_ms is None:
                             latency.tts_ms = (time.perf_counter() - start) * 1000
+                        reply.backup_voice = reply.backup_voice or is_wav(chunk)
                         audio.put_nowait(chunk)
                 audio.put_nowait("audio_end")
             except TTSUnavailable:

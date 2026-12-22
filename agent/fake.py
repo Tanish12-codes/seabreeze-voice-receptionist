@@ -3,7 +3,7 @@ import asyncio
 import time
 from typing import AsyncIterator
 
-from contracts import AgentEvent, DoneEvent, SentenceEvent, ToolEvent
+from contracts import AgentEvent, DoneEvent, SentenceEvent, ToolEvent, ToolStartEvent
 
 
 class FakeAgent:
@@ -14,6 +14,12 @@ class FakeAgent:
         return "Namaste, welcome to Seabreeze Resort, Goa! How may I help you today?"
 
     def reset(self) -> None:
+        pass
+
+    def heard(self) -> None:
+        pass
+
+    def interrupted(self, played: list[str]) -> None:
         pass
 
     async def stream_reply(self, user_text: str) -> AsyncIterator[AgentEvent]:
@@ -32,10 +38,12 @@ class FakeAgent:
             lang, replies = "hinglish", ["Ji bilkul, main check karti hoon.", "Aap kab aana chahenge?"]
         elif "human" in low or "manager" in low:
             handoff = True
+            yield ToolStartEvent("transfer_to_human")
             yield ToolEvent("transfer_to_human", {"reason": user_text},
                             {"ok": True, "message": "Connecting you to the front desk"}, 1.0)
             replies = ["Of course. Connecting you to the front desk."]
         elif "room" in low or "suite" in low:
+            yield ToolStartEvent("check_availability")
             yield ToolEvent("check_availability",
                             {"room_type": "Sea-View Suite", "check_in": "2027-01-08",
                              "check_out": "2027-01-10", "guests": 2},

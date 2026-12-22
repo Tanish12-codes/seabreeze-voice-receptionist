@@ -315,3 +315,41 @@ def test_backup_model_is_reported_and_logged(desk, caplog, model, backup):
     done = until_done(ws, 1)[-1]
     assert (done["model"], done["backup"]) == (model, backup)
     assert ("backup model" in caplog.text) == backup
+
+
+class HeardAgent(FakeAgent):
+    def __init__(self):
+        super().__init__(0)
+        self.heard_count = 0
+
+    def heard(self):
+        self.heard_count += 1
+
+
+def test_reply_counts_as_heard_only_when_every_sentence_has_started(desk):
+    agent = HeardAgent()
+    ws = desk(agent)
+    report = lambda turn, seq: ws.send_json({"type": "heard", "turn": turn, "seq": seq})
+
+    def settle():   # the server answers in order, so a reply means earlier messages were handled
+        ws.send_json({"type": "nonsense"})
+        assert receive(ws)["type"] == "notice"
+
+    ws.send_json({"type": "text", "turn": 1, "text": "hello"})
+    assert until_done(ws, 1)[-1]["sentences"] == 2
+    report(1, 0), settle()
+    assert agent.heard_count == 0
+    report(1, 1), settle()
+    assert agent.heard_count == 1
+
+    ws.send_json({"type": "text", "turn": 2, "text": "hello again"})
+    until_done(ws, 2)
+    report(1, 0), report(1, 1), report(2, 1), report(2, 7), settle()   # late, or incomplete
+    assert agent.heard_count == 1
+
+
+@pytest.mark.parametrize("seq", [None, "0", -1, True, 1.5])
+def test_bad_heard_reports_are_refused(desk, seq):
+    ws = desk(HeardAgent())
+    ws.send_json({"type": "heard", "turn": 1, "seq": seq})
+    assert receive(ws)["code"] == "bad_message"

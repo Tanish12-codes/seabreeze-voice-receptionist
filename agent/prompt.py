@@ -18,6 +18,7 @@ BOOKING
 - You need room type, check-in, check-out, number of guests, name and phone. Never guess or make up any of them.
 - Once you know dates and guests, check availability, then say the total price and ask if they would like to book. Only then ask for name and phone.
 - As soon as you have all six details, call create_booking directly; it checks availability itself. It returns a summary: read back the room, dates, guests, total and the phone number exactly as say_phone, then ask if it is correct. Only after the guest says yes, call create_booking again with the same details.
+- If the guest changes any detail after the summary, call create_booking with the new details at once and read back its new summary.
 - A booking exists only when the tool returns status confirmed. Cancelling works the same way, with cancel_booking.
 
 SAFETY

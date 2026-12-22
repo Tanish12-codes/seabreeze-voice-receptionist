@@ -3,14 +3,15 @@
 ```
 microphone -> Silero speech detection -> WAV -> Groq Whisper -> agent.stream_reply()
                                                                       |  one sentence at a time
-speaker <- ordered playback <- MP3 stream <- edge-tts (up to 3 sentences at once)
+speaker <- ordered playback <- audio <- edge-tts, or Piper on this computer (up to 3 sentences at once)
 ```
 
 | File | Job |
 |---|---|
 | `app.py` | Page, `/health` and the `/ws` WebSocket. One agent and at most one running turn per guest |
 | `voice/stt.py` | Speech to text, with checks for silence, invented text and Hindi heard as Urdu |
-| `voice/tts.py` | Streaming text to speech with a timeout, one retry and a 30 s cool-down |
+| `voice/tts.py` | Streaming text to speech, and the switch to the local voice |
+| `voice/local.py` | The local backup voice (Piper), and Hinglish words rewritten in Hindi script for it |
 | `voice/spoken.py` | Prices, dates, phone numbers and booking IDs as words, in English and Hindi |
 | `static/mic.js` | Microphone, end of speech, barge-in, push-to-talk |
 | `static/vendor/` | Pinned Silero VAD and ONNX runtime files, served locally (17 MB) |
@@ -28,9 +29,11 @@ Run it with `python app.py`, then open http://localhost:7860. `AGENT_MODE=fake` 
 - **Rate limits.** After a 429 no speech call is made until `retry-after` has passed, and the page says how long to wait.
 - **One Groq connection.** The client keeps connections open for 120 s. The default is 5 s, less than a normal gap between turns, which would mean a new TLS handshake nearly every time.
 - **Spoken form.** The voice hears "eight thousand rupees" while the transcript shows "₹8,000".
-- **Prepared lines.** The greeting, apologies and fillers are generated at startup. A filler ("Let me check that for you") plays only if a tool has run and no answer has followed for 0.8 s. The contract reports a tool call when it finishes, so a slow tool itself cannot trigger one.
+- **Prepared lines.** The greeting, apologies and fillers are generated at startup. A filler ("Let me check that for you") plays if no answer has followed 0.8 s after a tool starts, so it also covers a slow tool.
 - **Hinglish voice.** Hinglish uses the Hindi voice (`TTS_VOICE_HI`), since most of its words are Hindi. Change `VOICES` in `voice/tts.py` to switch.
-- **When edge-tts fails.** It is an unofficial service. After one retry the browser speaks that sentence with its own voice, in its proper place. If the computer has no suitable voice, for example no Hindi one, the page says so and shows the text.
+- **Heard, not just generated.** The browser reports each sentence as it starts playing. The agent accepts a yes only after the whole summary has started, and after an interruption it remembers only the sentences that were played. Someone who types a reply is taken to have read the text on screen.
+- **When edge-tts fails.** It is an unofficial service. If its first audio takes more than 1.5 s, or it fails, the local voice speaks that sentence and every other one for the next 120 s, so the voice doesn't keep changing. Local sentences arrive as one WAV, in about 0.2 s. `TTS_ENGINE=local` skips edge-tts altogether.
+- **Without the local voice,** edge-tts gets 3 s and one retry, then a 30 s cool-down. The browser speaks that sentence with its own voice, in its proper place. If the computer has no suitable voice, for example no Hindi one, the page says so and shows the text.
 - **Untrusted text.** Transcripts and tool results are only ever inserted as text, and a Content Security Policy blocks injected scripts.
 
 ## Response time
@@ -55,7 +58,7 @@ Measured on 2026-12-22 on a laptop in India, 20 hands-free turns, with real edge
 | Text to speech | 590 | 661 |
 | **Total** | **2172** | **2245** |
 
-These are not end-to-end results: speech-to-text and the language model must be measured with a real key. About 420 ms of the text-to-speech time is the service accepting the request, and reusing an open connection did not shorten it.
+These are not end-to-end results; the README has those. About 420 ms of the text-to-speech time is the service accepting the request, and reusing an open connection did not shorten it.
 
 ### Choosing the pause
 
@@ -78,6 +81,7 @@ The browser numbers each turn, and ignores anything belonging to an earlier one.
 | `{"type":"start","turn"}` | Speak the greeting |
 | `{"type":"text","turn","text"}` | Typed message, up to 1000 characters |
 | binary: 4-byte turn + WAV | Spoken message: 16-bit mono, up to 3.2 MB |
+| `{"type":"heard","turn","seq"}` | This sentence started playing, or was shown because no voice was available |
 | `{"type":"interrupt"}` | Stop the running turn |
 | `{"type":"reset","turn"}` | Forget the conversation and greet again |
 | `{"type":"latency","turn","total_ms","silence_wait_ms","filler_ms"}` | Browser timing, for the log |
@@ -87,9 +91,9 @@ The browser numbers each turn, and ignores anything belonging to an earlier one.
 | `ready`, `fatal` | The agent is available, or could not start |
 | `transcript`, `unheard` | What the guest said, or why it wasn't understood |
 | `sentence`, `tool` | Reply text (fillers are marked); a finished tool call |
-| binary: 4-byte turn + 4-byte sentence number + MP3 | Audio, always in sentence order |
+| binary: 4-byte turn + 4-byte sentence number + MP3 or WAV | Audio, always in sentence order |
 | `audio_end`, `speak` | Sentence audio is complete; or the browser must speak it |
-| `done` | End of turn, with handoff, error and timings |
+| `done` | End of turn, with handoff, error, model, whether a backup model or voice was used, and timings |
 | `notice` | A message to show the guest |
 
 ## Tests

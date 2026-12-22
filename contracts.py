@@ -13,6 +13,12 @@ class SentenceEvent:
 
 
 @dataclass
+class ToolStartEvent:
+    """A tool is about to run. Lets the voice say "let me check" if it is slow."""
+    name: str
+
+
+@dataclass
 class ToolEvent:
     """A tool call that has finished. Display only; never spoken."""
     name: str
@@ -33,7 +39,7 @@ class DoneEvent:
     error: str | None = None       # short technical reason; the guest already heard an apology
 
 
-AgentEvent = Union[SentenceEvent, ToolEvent, DoneEvent]
+AgentEvent = Union[SentenceEvent, ToolStartEvent, ToolEvent, DoneEvent]
 
 
 class ReceptionistAgent(Protocol):
@@ -46,6 +52,14 @@ class ReceptionistAgent(Protocol):
         """Run one turn. Never raises for LLM/tool failures: it yields a spoken apology
         and a DoneEvent with `error` set. The caller may aclose() it early (barge-in)
         and the memory stays valid. Do not run two turns at once on one instance."""
+
+    def heard(self) -> None:
+        """Every sentence of the latest reply has started playing (or was shown, without audio).
+        A booking summary can be agreed to only after this."""
+
+    def interrupted(self, played: list[str]) -> None:
+        """The latest reply was cut off after these sentences. Call it once the stream is closed;
+        the agent then remembers only what the guest heard."""
 
     def reset(self) -> None:
         """Forget the conversation."""

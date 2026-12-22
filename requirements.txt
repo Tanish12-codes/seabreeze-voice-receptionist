@@ -10,6 +10,7 @@ numpy
 fastapi
 uvicorn[standard]
 edge-tts
+piper-tts
 # Tests
 pytest
 pytest-asyncio

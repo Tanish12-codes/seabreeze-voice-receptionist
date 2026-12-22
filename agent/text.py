@@ -1,9 +1,7 @@
 """Text helpers: language detection, sentence splitting and safety checks on what is spoken."""
-import json
 import re
 from datetime import date
 from difflib import SequenceMatcher
-from typing import Any
 
 from contracts import Lang
 
@@ -11,7 +9,7 @@ _HINGLISH = set("""aap aapka aapke aapko acha accha achha bata batao bataiye bat
 do din ek hai hain hum humein hoon hota hoga ji kab kahan kaise kamra kamre karna karni karo kar kya kitna kitne kitni
 kitnay ke ki ka ko liye log logon mein mera mere meri mujhe nahi nahin namaste paisa paise raat se tha thi theek
 teen tum wala wale yahan haan haanji aur kal parso shukriya dhanyavaad rahega milega""".split())
-_ALSO_ENGLISH = {"do", "din", "hum", "ek", "ki", "ka", "ko", "ke", "se", "kar", "tum", "bhai", "log", "tha", "thi"}
+_ALSO_ENGLISH = {"do", "din", "hum", "ek", "ki", "ka", "ko", "ke", "se", "kar", "tum", "bhai", "log", "tha", "thi", "teen", "par", "hum"}
 
 
 def detect_language(text: str, previous: Lang = "en") -> Lang:
@@ -19,8 +17,7 @@ def detect_language(text: str, previous: Lang = "en") -> Lang:
     if re.search(r"[\u0900-\u097f]", text):
         return "hi"
     words = re.findall(r"[a-z]+", text.lower())
-    hits = [w for w in words if w in _HINGLISH]
-    if len(hits) >= 2 or (hits and set(hits) - _ALSO_ENGLISH):
+    if set(words) & _HINGLISH - _ALSO_ENGLISH:
         return "hinglish"
     return "en" if len(words) >= 4 else previous
 
@@ -62,12 +59,18 @@ _YES = re.compile(
     r"\b(?:yes|yeah|yep|yup|ok|okay|sure|correct|right|confirm|confirmed|go ahead|do it|book it|cancel it|proceed|"
     r"perfect|fine|absolutely|of course|sounds good|haan?|haanji|ji|theek|thik|sahi|bilkul|kar do|kar dijiye|kar dein)\b"
     r"|हाँ|हां|जी|ठीक|सही|बिल्कुल|बिलकुल|कर द|यस|ओके", re.I)
-_NO = re.compile(r"\s*(?:(?:no|nope|not|nahi|nahin|don'?t|wait|stop)\b|नहीं|नही|मत|रुक)", re.I)
+_NO = re.compile(
+    r"\b(?:no|nope|not|never|don['’]?t|do not|wait|stop|hold on|actually|instead|change|wrong|"
+    r"nahi|nahin|nai|mat|ruko|rukiye|rukna|galat|badal)\b"
+    r"|(?<![\u0900-\u097f])(?:नहीं|नही|मत|रुको|रुकिए|रुकिये|रुक|गलत|ग़लत|बदल)", re.I)
 
 
-def says_yes(text: str) -> bool:
-    """A clear yes. When in doubt the answer is False, and the guest is simply asked again."""
-    return bool(_YES.search(text)) and not _NO.match(text)
+def says_yes(text: str, booking: bool = True) -> bool:
+    """A clear yes with no refusal or correction anywhere. A false alarm costs one extra question.
+    "Cancel it" agrees to a cancellation but refuses a booking."""
+    if _NO.search(text) or (booking and re.search(r"\bcancel\b|कैंसल|कैंसिल|रद्द", text, re.I)):
+        return False
+    return bool(_YES.search(text))
 
 
 def continues(text: str, previous: str) -> bool:
@@ -98,18 +101,6 @@ def fix_weekdays(sentence: str, today: date) -> str:
                 return _DAYS[actual.weekday()] + match[0][len(match[1]):]
         return match[0]
     return _DAY_AND_DATE.sub(fix, sentence)
-
-
-_MONEY = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:rupees?\b|rupaye\b|rupay\b|rs\b|inr\b|रुप|/-)", re.I)
-
-
-def amounts(text: str) -> set[int]:
-    return {int((a or b).replace(",", "")) for a, b in _MONEY.findall(text)}
-
-
-def numbers(result: dict[str, Any]) -> set[int]:
-    found = re.findall(r"\d[\d,]*", json.dumps(result, ensure_ascii=False))
-    return {int(n.replace(",", "")) for n in found if n.strip(",")}
 
 
 def leaks(sentence: str, secret: str, run: int = 8) -> bool:

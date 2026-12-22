@@ -18,5 +18,6 @@ RUN pip install --no-cache-dir --user -r requirements.txt
 RUN python -c "from sentence_transformers import SentenceTransformer as S; S('sentence-transformers/all-MiniLM-L6-v2')"
 
 COPY --chown=user . .
+RUN python -c "from voice.local import LocalVoice; LocalVoice().load()"
 EXPOSE 7860
 CMD ["python", "app.py"]

@@ -35,6 +35,16 @@ def clean_phone(phone: str) -> str:
     return digits
 
 
+def room_name(text: str) -> str | None:
+    """The official name for whatever the guest or the model called the room."""
+    text = str(text).lower()
+    for key, name in (("delux", "Deluxe Room"), ("suite", "Sea-View Suite"), ("sea", "Sea-View Suite"),
+                      ("villa", "Family Villa"), ("family", "Family Villa")):
+        if key in text:
+            return name
+    return None
+
+
 def say_digits(number: str) -> str:
     """'9876543210' -> '9 8 7 6 5, 4 3 2 1 0', so speech reads it digit by digit with a pause."""
     half = len(number) // 2
@@ -84,11 +94,9 @@ class HotelTools:
     # ---- validation -------------------------------------------------------
 
     def _room(self, conn: sqlite3.Connection, room_type: str) -> sqlite3.Row:
-        text = str(room_type).lower()
-        for key, name in (("delux", "Deluxe Room"), ("suite", "Sea-View Suite"), ("sea", "Sea-View Suite"),
-                          ("villa", "Family Villa"), ("family", "Family Villa")):
-            if key in text:
-                return conn.execute("SELECT * FROM room_types WHERE name = ?", (name,)).fetchone()
+        name = room_name(room_type)
+        if name:
+            return conn.execute("SELECT * FROM room_types WHERE name = ?", (name,)).fetchone()
         raise ToolError("Unknown room type. We have Deluxe Room, Sea-View Suite and Family Villa.")
 
     def _dates(self, conn: sqlite3.Connection, check_in: str, check_out: str) -> tuple[date, date]:

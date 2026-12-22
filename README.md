@@ -150,7 +150,7 @@ The target is under 2 seconds. **Hands-free replies that use a tool miss it.** P
 
 ### Tests
 
-- **520 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
+- **537 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
 - **Live, main model:** all 11 conversations and 4 mid-sentence corrections pass. These passes come from several runs, because after each fix only the affected conversations were run again.
 - **Live, by voice:** one five-message conversation with recorded guest speech, covering availability, price, a booking and an interruption that changed the number of guests. It saved exactly one correct booking.
 - **Live, by voice, with the local voice:** a second conversation of six messages. After "make it three people" the model read back a summary without asking the booking tool for one, so the safety check refused the first yes and the guest was asked again. Nothing wrong was saved. After the fix, the same correction booked correctly on the first yes in 2 of 2 typed live runs; the voice conversation and the other live tests were not repeated.

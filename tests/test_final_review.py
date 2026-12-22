@@ -285,3 +285,28 @@ def test_an_old_model_name_is_cleared():
 
 def test_the_page_says_ai_voice_receptionist():
     assert "AI voice receptionist" in source("index.html")
+
+
+# ---- Seen in a live recording: "(Waiting for guest's name and phone.)" was shown to the guest
+
+@pytest.mark.parametrize("note", [
+    "(Waiting for guest's name and phone.)", "(Waiting for the name. Then I will book.)", "[Awaiting guest response]",
+    "*waits for the guest to reply*", "(calls create_booking)", "Waiting for the guest's reply.", "(मेहमान के जवाब का इंतज़ार)",
+    "(pause)", "(Waiting for guest's name and phone.", "(Now I need the guest's phone number)"])
+async def test_internal_notes_are_never_spoken(tools, note):
+    turn = await start(tools, f"May I have your name, please? {note}").say("I would like to book")
+    assert turn.reply == "May I have your name, please?"
+
+
+@pytest.mark.parametrize("reply", [
+    "We have the Deluxe Room (three rooms left) and the Sea-View Suite (two rooms left).",
+    "हमारे पास Deluxe Room (तीन कमरे बचे) और Sea-View Suite (दो कमरे बचे) हैं।",
+    "You can check in early (from 2 PM) if a room is ready.", "The spa (open to guests until 8 PM) is by the pool.",
+    "Please call the front desk (dial 9 from your room).", "Breakfast is in the garden (no waiting on weekdays)."])
+async def test_ordinary_brackets_are_kept(tools, reply):
+    assert (await start(tools, reply).say("tell me more please")).reply == reply
+
+
+async def test_a_reply_that_is_only_a_note_is_not_silence(tools):
+    turn = await start(tools, "(Waiting for guest's name and phone.)").say("I would like to book")
+    assert turn.reply and "Waiting" not in turn.reply

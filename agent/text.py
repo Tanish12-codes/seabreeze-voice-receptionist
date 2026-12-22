@@ -25,8 +25,20 @@ def detect_language(text: str, previous: Lang = "en") -> Lang:
 _ABBREVIATION = re.compile(r"(?:\b(?:mr|mrs|ms|dr|rs|st|no|approx|a\.m|p\.m|e\.g|i\.e)|\b[a-z])\.$", re.I)
 
 
+# Notes the model writes to itself, like "(Waiting for guest's name and phone.)".
+# Ordinary brackets, like "(three rooms left)", are kept.
+_NOTE = (r"(?:(?:still |now )?(?:waiting|awaiting|waits?|pausing|pauses?|listening|silence|note to self|internal)\b(?! times?\b)"
+         r"|[^)\]*]*(?:\b(?:the (?:guest|user|caller)|(?:guest|user|caller)['’]s)\b|[a-z]+_[a-z]+|इंतज़ार|इंतजार|प्रतीक्षा|\binteza+r))")
+_NOTES = re.compile(
+    rf"\({_NOTE}[^)]*(?:\)|$)|\[{_NOTE}[^\]]*(?:\]|$)|\*+{_NOTE}[^*]*(?:\*+|$)"
+    r"|(?:^\s*|(?<=[.!?।] ))(?:still |now )?(?:waiting for|awaiting) (?:the )?(?:guest|user|caller)\b[^.!?।]*(?:[.!?।]|$)", re.I)
+
+
 def clean(text: str) -> str:
-    """Remove markdown that would sound wrong when read aloud."""
+    """Remove notes the model wrote to itself, and markdown that would sound wrong when read aloud."""
+    text = re.sub(r"\s+([.,!?।])", r"\1", _NOTES.sub(" ", text)) if _NOTES.search(text) else text
+    if not re.search(r"\w", text):
+        return ""
     text = re.sub(r"[*_`#]+", "", text).replace("\u2011", "-")
     text = re.sub(r"^\s*[-•]\s+", "", text, flags=re.M)
     return " ".join(text.split())
@@ -44,7 +56,8 @@ class SentenceSplitter:
         done, start = [], 0
         for match in re.finditer(r"[.!?।]+[\"')]*(?=\s)|[!?।]+(?=[^\W\d_])|\n+", self._buffer):
             piece = self._buffer[start:match.end()].strip()
-            if len(piece) >= self._min and not _ABBREVIATION.search(piece):
+            open_note = piece.count("(") > piece.count(")") or piece.count("[") > piece.count("]")
+            if len(piece) >= self._min and not _ABBREVIATION.search(piece) and not open_note:
                 done.append(clean(piece))
                 start = match.end()
         self._buffer = self._buffer[start:]

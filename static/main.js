@@ -1,7 +1,6 @@
 // Connects the page, the microphone, the player and the server.
 import { Mic, preload } from "./mic.js";
 import { Player } from "./player.js";
-import { startSea } from "./sea.js";
 
 const $ = (id) => document.getElementById(id);
 // Everything shown comes through here as text, never as HTML.
@@ -13,12 +12,12 @@ const el = (tag, className, text) => {
 };
 
 const STATES = {
-  idle: ["Front desk", "Ask about rooms, prices or your booking in English, हिन्दी or Hinglish."],
-  connecting: ["Connecting…", "Opening the line to the front desk."],
-  ready: ["Ready", "Type a message below."],
-  listening: ["Listening", "Go ahead. I'll answer when you pause."],
-  hearing: ["Listening to you", "Pause when you've finished."],
-  thinking: ["One moment…", "Checking with the desk."],
+  idle: ["Call ended", "Choose New conversation to start again."],
+  connecting: ["Connecting", "Calling the front desk."],
+  ready: ["Ready", "Type your question below."],
+  listening: ["Listening", "Go ahead, I'll answer when you pause."],
+  hearing: ["Listening", "Pause when you've finished."],
+  thinking: ["Checking", "One moment, please."],
   speaking: ["Speaking", "Talk any time to interrupt."],
 };
 const UNHEARD = {
@@ -61,7 +60,33 @@ const player = new Player({
   onIdle: () => { if (mic) mic.paused = false; turn = null; rest(); },
 });
 
-startSea($("sea"), () => state, () => (state === "speaking" ? player.level() : micLevel));
+// Waves behind the state, rising with whoever is speaking
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+let swell = 0;
+function drawSea(now) {
+  requestAnimationFrame(drawSea);
+  const canvas = $("sea"), w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w) return;
+  const dpr = devicePixelRatio || 1;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ink = canvas.getContext("2d");
+  ink.scale(dpr, dpr);
+  const level = still.matches ? 0 : state === "speaking" ? player.level() : micLevel;
+  swell += (Math.min(1, level * 7) - swell) * 0.18;
+  const t = still.matches ? 0 : now / 1000;
+  [["#d5eeec", 0.42], ["#bfe3e1", 0.6]].forEach(([color, top], i) => {
+    ink.fillStyle = color;
+    ink.beginPath();
+    ink.moveTo(0, h);
+    for (let x = 0; x <= w + 8; x += 8) {
+      ink.lineTo(x, h * top + Math.sin(x / (60 + i * 25) + t * (1 - i * 0.3) + i * 2) * h * (0.05 + swell * 0.25));
+    }
+    ink.lineTo(w, h);
+    ink.fill();
+  });
+}
+requestAnimationFrame(drawSea);
 
 // ---- state ----
 
@@ -150,7 +175,7 @@ function onMessage(m) {
         : UNHEARD[m.problem] ?? UNHEARD.error);
       break;
     case "sentence": {
-      turn.host ??= addTurn("host", "Seabreeze", "");
+      turn.host ??= addTurn("host", "Maya", "");
       const line = el("span", "unspoken", m.text + " ");
       turn.host.append(line);
       turn.lines[m.seq] = line;
@@ -161,7 +186,7 @@ function onMessage(m) {
     }
     case "audio_end": player.end(m.seq); break;
     case "speak": player.speak(m.seq, m.say); break;
-    case "tool": addTool(m); break;
+    case "tool": addTool(m); showBooking(m); break;
     case "notice": notice(m.message); break;
     case "done":
       turn.latency = m.latency;
@@ -336,6 +361,39 @@ function addTool({ name, args, result, ms }) {
   $("tools").prepend(slip);
 }
 
+// ---- booking card ----
+
+let booking = null;   // details of the last booking shown; a cancellation result has only the ID
+const STATUS = {
+  create_booking: { needs_confirmation: "Please check your booking", confirmed: "Booking confirmed" },
+  cancel_booking: { needs_confirmation: "Cancel this booking?", cancelled: "Booking cancelled" },
+  get_booking: { confirmed: "Your booking", cancelled: "Cancelled booking" },
+};
+const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
+const day = (iso) => new Date(`${iso}T00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+
+function showBooking({ name, result }) {
+  const title = result?.ok && STATUS[name]?.[result.status];
+  if (!title) return;
+  const known = booking?.booking_id && booking.booking_id === result.booking_id ? booking : {};
+  booking = { ...known, ...result };
+  const b = booking;
+  $("transcript").querySelector(".booking.open")?.remove();   // the new card replaces the unconfirmed one
+  const card = el("li", `booking${b.status === "needs_confirmation" ? " open" : ""}${b.status === "cancelled" ? " cancelled" : ""}`);
+  const list = el("dl");
+  const row = (label, value) => { const d = el("div"); d.append(el("dt", "", label), el("dd", "", value)); list.append(d); };
+  if (b.room_type) row("Room", b.room_type);
+  if (b.check_in) row("Dates", `${day(b.check_in)} to ${day(b.check_out)}`);
+  if (b.guests) row("Guests", String(b.guests));
+  if (b.total_with_gst != null) row("Total", `${rupees(b.total_with_gst)} with GST`);
+  if (b.cancellation_fee != null) row("Cancellation fee", b.cancellation_fee ? rupees(b.cancellation_fee) : "None");
+  row("Booking ID", b.booking_id ?? "Given once you say yes");
+  card.append(el("h3", "", title), list);
+  $("transcript").querySelector(".empty")?.remove();
+  $("transcript").append(card);
+  scrollDown();
+}
+
 // ---- starting ----
 
 async function openMic() {
@@ -382,6 +440,7 @@ async function openMic() {
 
 function showControls() {
   $("welcome").hidden = true;
+  document.body.classList.add("in-call");
   $("live").hidden = false;
   $("modes").hidden = $("languages").hidden = !mic;
   $("enable-mic").hidden = Boolean(mic);
@@ -418,6 +477,7 @@ function clearPage() {
   $("transcript").replaceChildren(el("li", "empty", "Your conversation will appear here."));
   $("tools").replaceChildren(el("li", "empty", "Availability checks, quotes and bookings show up here."));
   $("handoff").hidden = $("notice").hidden = true;
+  booking = null;
   $("total").textContent = "–";
   $("total-note").textContent = "No replies yet";
   $("spread").textContent = "";
@@ -452,13 +512,25 @@ $("stop").onclick = () => { cutTurn(); rest(); };
 $("composer").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("text").value.trim();
-  if (!text) return;
-  if (!socket && !(await start(false, false))) return;
+  if (text && await ask(text)) $("text").value = "";
+};
+async function ask(text) {
+  if (!socket && !(await start(false, false))) return false;
   player.unlock();
-  $("text").value = "";
   mic?.clear();
   sendText(text);
-};
+  return true;
+}
+document.querySelectorAll("[data-ask]").forEach((button) => { button.onclick = () => ask(button.dataset.ask); });
+
+function showDesk(open) {
+  $("desk").hidden = !open;
+  $("desk-toggle").setAttribute("aria-expanded", open);
+  document.body.classList.toggle("desk-open", open);
+}
+$("desk-toggle").onclick = () => showDesk($("desk").hidden);
+$("desk-close").onclick = () => { showDesk(false); $("desk-toggle").focus(); };
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("desk").hidden) $("desk-close").click(); });
 
 document.querySelectorAll("[name=mode]").forEach((radio) => {
   radio.onchange = () => {

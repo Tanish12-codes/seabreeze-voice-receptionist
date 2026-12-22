@@ -23,11 +23,12 @@ TIMEOUT_S = 8.0
 MIN_CLIP_MS = 300     # shorter clips are clicks and coughs
 MIN_VOICED_MS = 120   # time above the loudness floor
 VOICED_RMS = 0.006    # about -44 dBFS
-PROMPT = "Seabreeze Resort, Goa. Deluxe Room, Sea-View Suite, Family Villa, check-in, check-out, booking ID, kamra chahiye."
+# Whisper copies the style of this hint. In English letters only, it turned a spoken "haan" into "Ha".
+# Noise can also come back as words from the hint, so it must never contain a yes or a request to book.
+PROMPT = ("Seabreeze Resort, Goa. Deluxe Room, Sea-View Suite, Family Villa, check-in, check-out, booking ID. "
+          "नमस्ते, मुझे दो लोगों के लिए कमरा चाहिए।")
+UNSURE = -0.5   # avg_logprob below which "English" may really be Hindi
 
-# Whisper often labels spoken Hindi as one of these. The desk only speaks English and Hindi.
-HINDI_LIKE = {"urdu", "ur", "punjabi", "pa", "sindhi", "sd", "marathi", "mr", "nepali", "ne",
-              "sanskrit", "sa", "gujarati", "gu"}
 ARABIC = re.compile(r"[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]")
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 LATIN = re.compile(r"[A-Za-z]")
@@ -67,11 +68,22 @@ def measure(wav: bytes) -> tuple[float, float]:
     return len(pcm) / rate * 1000, voiced * 20.0
 
 
+def _confidence(segments: list[dict[str, Any]]) -> float:
+    return min((s["avg_logprob"] for s in segments if s.get("avg_logprob") is not None), default=0.0)
+
+
+def _fix_yes(text: str) -> str:
+    """Whisper writes a short "haan" as "Ha" or "हा"."""
+    words = re.findall(r"[\w\u0900-\u097f]+", text.lower())
+    return ", ".join(["हाँ"] * len(words)) if words and set(words) <= {"ha", "haa", "हा"} else text
+
+
 def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s.\u0900-\u097f]", "", text.lower()).split()).strip(" .")
 
 
-def doubts(text: str, segments: list[dict[str, Any]], voiced_ms: float) -> list[str]:
+def doubts(text: str, segments: list[dict[str, Any]], voiced_ms: float,
+           fits_neither: bool = False) -> list[str]:
     """Reasons to think the guest didn't say this. One alone is normal: a real "yes" is short,
     and a real "thank you" is on the known list."""
     plain = _plain(text)
@@ -83,11 +95,11 @@ def doubts(text: str, segments: list[dict[str, Any]], voiced_ms: float) -> list[
         found.append("repeats our hint")
     if worst("no_speech_prob", max) > 0.4:
         found.append("no_speech_prob")
-    if worst("avg_logprob", min) < -0.8:
-        found.append("avg_logprob")
+    if fits_neither or worst("avg_logprob", min) < -0.8:
+        found.append("avg_logprob")   # low in both languages counts once
     if worst("compression_ratio", max) > 2.4:
         found.append("compression_ratio")
-    if voiced_ms < 240:
+    if voiced_ms < (600 if fits_neither else 240):   # a cough lasts about 0.2 to 0.5 s
         found.append("very little sound")
     return found
 
@@ -123,7 +135,8 @@ async def _call(client: Any, wav: bytes, language: str | None) -> tuple[str, str
     return (r.text or "").strip(), (getattr(r, "language", None) or "").lower(), segments
 
 
-async def transcribe(wav: bytes, client: Any = None) -> Transcript:
+async def transcribe(wav: bytes, client: Any = None, language: str | None = None) -> Transcript:
+    """`language` is "en" or "hi" if the guest chose one; otherwise it is detected."""
     global _resting_until
     start = time.perf_counter()
 
@@ -147,10 +160,16 @@ async def transcribe(wav: bytes, client: Any = None) -> Transcript:
     retried = False
     try:
         client = client or _get_client()
-        text, label, segments = await _call(client, wav, None)
-        if label in HINDI_LIKE or ARABIC.search(text):
+        text, label, segments = await _call(client, wav, language)
+        foreign = label not in ("english", "hindi", "en", "hi", "") or bool(ARABIC.search(text))
+        unsure = label in ("english", "en") and _confidence(segments) < UNSURE
+        if not language and text and (foreign or unsure):
+            # The desk speaks only English and Hindi, so any other guess is most likely Hindi.
             retried = True
+            first = text, label, segments
             text, label, segments = await _call(client, wav, "hi")
+            if unsure and not foreign and _confidence(first[2]) >= _confidence(segments):
+                text, label, segments = first
     except groq.APITimeoutError:
         return done(problem="timeout")
     except groq.RateLimitError as e:
@@ -164,7 +183,9 @@ async def transcribe(wav: bytes, client: Any = None) -> Transcript:
         log.warning("speech service failed: %s", type(e).__name__)
         return done(problem="error")
 
-    reasons = doubts(text, segments, voiced_ms)
+    log.info("heard %s, confidence %.2f%s", label or "?", _confidence(segments), ", retried as Hindi" if retried else "")
+    text = _fix_yes(text)
+    reasons = doubts(text, segments, voiced_ms, retried and _confidence(segments) < UNSURE)
     if not _plain(text) or len(reasons) >= 2:
         log.info("rejected a transcript: %s", ", ".join(reasons) or "empty")
         return done(problem="unclear", retried_as_hindi=retried)

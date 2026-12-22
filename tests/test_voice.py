@@ -67,12 +67,36 @@ async def test_english():
     heard("کیا آپ کے پاس کمرہ ہے؟", "Urdu"),
     heard("کیا آپ کے پاس کمرہ ہے؟", "Hindi"),
     heard("kya aapke paas kamra hai", "Urdu"),
+    heard("Noi, ahora son no, cómo ya", "Spanish"),
+    heard("I am the man of my desk", "English", logprob=-0.8),
 ])
 async def test_hindi_heard_as_urdu_is_retried(first):
     client = FakeGroq(first, heard("क्या आपके पास कमरा है?", "Hindi"))
     r = await stt.transcribe(wav(), client)
     assert (r.text, r.lang, r.retried_as_hindi) == ("क्या आपके पास कमरा है?", "hi", True)
     assert client.calls[1]["language"] == "hi"
+
+
+async def test_unsure_english_is_kept_when_hindi_fits_worse():
+    client = FakeGroq(heard("Do you have a villa?", logprob=-0.6), heard("डू यू", "Hindi", logprob=-0.9))
+    assert (await stt.transcribe(wav(), client)).text == "Do you have a villa?"
+
+
+async def test_cough_is_not_words():
+    cough = [heard("Yeah", "Welsh", logprob=-0.7), heard("कर दीजिए", "Hindi", logprob=-0.6)]
+    assert (await stt.transcribe(wav(440), FakeGroq(*cough))).problem == "unclear"
+    assert (await stt.transcribe(wav(1500), FakeGroq(*cough))).text == "कर दीजिए"   # long enough to be speech
+
+
+async def test_chosen_language_is_final():
+    client = FakeGroq(heard("Hola", "Spanish"))
+    await stt.transcribe(wav(), client, language="en")
+    assert [c["language"] for c in client.calls] == ["en"]
+
+
+@pytest.mark.parametrize("text,fixed", [("Ha.", "हाँ"), ("Ha, ha, ha.", "हाँ, हाँ, हाँ"), ("हा", "हाँ"), ("Ha, theek hai", "Ha, theek hai")])
+async def test_haan(text, fixed):
+    assert (await stt.transcribe(wav(), FakeGroq(heard(text)))).text == fixed
 
 
 @pytest.mark.parametrize("clip,problem", [
@@ -91,7 +115,8 @@ async def test_bad_clips_never_reach_the_service(clip, problem):
     heard("Sea-View Suite, Family Villa, check-in, check-out", logprob=-0.9), heard("ご視聴ありがとう", "Japanese"),
 ])
 async def test_invented_text_is_rejected(result):
-    assert (await stt.transcribe(wav(), FakeGroq(result))).problem == "unclear"
+    again = heard("", "Hindi")   # used only if a second look is needed
+    assert (await stt.transcribe(wav(), FakeGroq(result, again))).problem == "unclear"
 
 
 @pytest.mark.parametrize("text", ["Thank you.", "Yes", "no", "2", "Sea-View Suite", "हाँ"])
@@ -105,7 +130,8 @@ async def test_real_short_answers_are_kept(text):
     (heard("Deluxe Room", logprob=-1.3), wav()),
 ])
 async def test_one_doubt_never_rejects(result, clip):
-    assert (await stt.transcribe(clip, FakeGroq(result))).text == result.text
+    worse = heard("?", "Hindi", logprob=-2)
+    assert (await stt.transcribe(clip, FakeGroq(result, worse))).text == result.text
 
 
 async def test_no_calls_until_the_rate_limit_ends():

@@ -36,15 +36,15 @@ h1 { font: 400 42px/1 var(--serif); letter-spacing: -.01em; }
 .status { margin-top: auto; }
 #state { font: 400 34px/1.15 var(--serif); }
 #hint { margin-top: 8px; min-height: 3em; color: #d5ebea; font-size: 16px; }
-.controls { margin-top: 18px; min-height: 124px; }
+.controls { margin-top: 18px; min-height: 176px; }
 .controls .primary { width: 100%; padding: 16px; font-size: 18px; touch-action: none; user-select: none; }
 #welcome, #live { display: grid; gap: 12px; }
 #hold.on { background: #fff; }
-#modes { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; border-radius: 12px; background: rgb(4 28 34 / .55); }
-#modes input { position: absolute; opacity: 0; }
-#modes span { display: block; padding: 9px 4px; border-radius: 9px; text-align: center; font-size: 15px; cursor: pointer; }
-#modes input:checked + span { background: #fff; color: var(--ink); font-weight: 600; }
-#modes input:focus-visible + span { outline: 3px solid var(--marigold); }
+#modes, #languages { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 4px; border-radius: 12px; background: rgb(4 28 34 / .55); }
+.controls fieldset input { position: absolute; opacity: 0; }
+.controls fieldset span { display: block; padding: 9px 4px; border-radius: 9px; text-align: center; font-size: 15px; cursor: pointer; }
+.controls fieldset input:checked + span { background: #fff; color: var(--ink); font-weight: 600; }
+.controls fieldset input:focus-visible + span { outline: 3px solid var(--marigold); }
 
 /* Conversation */
 .talk { display: flex; flex-direction: column; min-height: 0; background: var(--paper); }

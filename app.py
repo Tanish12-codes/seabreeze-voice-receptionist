@@ -75,6 +75,7 @@ class Session:
         self.agent = create_agent()
         self.task: asyncio.Task | None = None
         self.lang = "en"
+        self.speech_language: str | None = None   # None = detect
         self.latency: dict[int, TurnLatency] = {}
         self.latest: Reply | None = None
 
@@ -128,6 +129,8 @@ class Session:
                 await self.reject("bad_message", f"Please type between 1 and {MAX_TEXT_CHARS} characters.")
             else:
                 await self.begin(turn, self.reply(turn, text))
+        elif kind == "language" and m.get("language") in ("auto", "en", "hi"):
+            self.speech_language = None if m["language"] == "auto" else m["language"]
         elif kind == "interrupt":
             await self.stop()
         elif kind == "reset":
@@ -210,7 +213,7 @@ class Session:
         await self.perform(turn, events(), TurnLatency())
 
     async def voice_turn(self, turn: int, wav: bytes) -> None:
-        heard = await stt.transcribe(wav)
+        heard = await stt.transcribe(wav, language=self.speech_language)
         if heard.problem:
             log.info("turn %d not understood: %s after %.0f ms", turn, heard.problem, heard.ms)
             await self.send("unheard", turn, problem=heard.problem, retry_after=heard.retry_after)

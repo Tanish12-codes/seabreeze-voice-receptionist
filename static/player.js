@@ -48,8 +48,13 @@ export class Player {
     this.nextAt = 0;
   }
 
+  // Freezes the reply where it is, for a noise that may turn out not to be speech.
+  pause() { return this.context.suspend(); }
+  resume() { return this.context.resume(); }
+
   begin() {
     this.stop();
+    this.context.resume();
     this.loop(this.run);
   }
 
@@ -82,9 +87,12 @@ export class Player {
     while (run === this.run && !ready()) await new Promise((r) => this.waiters.push(r));
     return run === this.run;
   }
-  async sleep(run, seconds) {
-    if (seconds > 0) await new Promise((r) => { this.waiters.push(r); setTimeout(r, seconds * 1000); });
-    return run === this.run;
+  // Waits for a moment on the audio clock, which stands still while paused.
+  async reach(run, at) {
+    let left;
+    while (run === this.run && (left = at - this.context.currentTime) > 0) {
+      await new Promise((r) => { this.waiters.push(r); setTimeout(r, Math.max(10, left * 1000)); });
+    }
   }
 
   async loop(run) {
@@ -154,7 +162,7 @@ export class Player {
         }
       }
       if (last) {
-        await this.sleep(run, this.nextAt - this.context.currentTime - 0.03);
+        await this.reach(run, this.nextAt - 0.03);
         return started && !line.speak;
       }
     }

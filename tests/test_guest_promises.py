@@ -1,5 +1,7 @@
 """What she must never say: that a booking is confirmed, health advice, or that she is human."""
+import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,7 @@ from db.database import ensure_seeded
 from tests.conversations import ASHA, STAY
 from tests.fakes import Run, ScriptedLLM, call
 
+ROOT = Path(__file__).parent.parent
 BOOK = call("create_booking", **ASHA)
 SUMMARY = "Deluxe Room, 10,080 rupees. Is that correct?"
 
@@ -151,3 +154,13 @@ async def test_claiming_to_be_human_is_replaced(tools, claim):
 
 def test_offering_a_person_is_allowed():
     assert not claims_human("I can connect you to a real person.") and not claims_human("I'm not a person.")
+
+
+# The page must keep the same promise
+
+def test_the_booking_card_says_pending_not_confirmed():
+    page = "".join((ROOT / "static" / f).read_text(encoding="utf-8") for f in ("index.html", "main.js"))
+    titles = re.search(r"const STATUS = \{(.*?)\n\};", page, re.S)[1]
+    assert re.search(r'create_booking: .*pending: "Booking request noted"', titles)
+    assert re.search(r"get_booking: .*pending:", titles)
+    assert not re.search(r"\bconfirmed\b|\b(?:is|been) (?:booked|reserved)\b", page, re.I)

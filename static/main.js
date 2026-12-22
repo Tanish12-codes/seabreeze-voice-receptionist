@@ -365,9 +365,9 @@ function addTool({ name, args, result, ms }) {
 
 let booking = null;   // details of the last booking shown; a cancellation result has only the ID
 const STATUS = {
-  create_booking: { needs_confirmation: "Please check your booking", confirmed: "Booking confirmed" },
+  create_booking: { needs_confirmation: "Please check your booking", pending: "Booking request noted" },
   cancel_booking: { needs_confirmation: "Cancel this booking?", cancelled: "Booking cancelled" },
-  get_booking: { confirmed: "Your booking", cancelled: "Cancelled booking" },
+  get_booking: { pending: "Your booking request", cancelled: "Cancelled booking" },
 };
 const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
 const day = (iso) => new Date(`${iso}T00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
@@ -378,7 +378,7 @@ function showBooking({ name, result }) {
   const known = booking?.booking_id && booking.booking_id === result.booking_id ? booking : {};
   booking = { ...known, ...result };
   const b = booking;
-  $("transcript").querySelector(".booking.open")?.remove();   // the new card replaces the unconfirmed one
+  $("transcript").querySelector(".booking.open")?.remove();   // the new card replaces the one still being checked
   const card = el("li", `booking${b.status === "needs_confirmation" ? " open" : ""}${b.status === "cancelled" ? " cancelled" : ""}`);
   const list = el("dl");
   const row = (label, value) => { const d = el("div"); d.append(el("dt", "", label), el("dd", "", value)); list.append(d); };
@@ -388,6 +388,7 @@ function showBooking({ name, result }) {
   if (b.total_with_gst != null) row("Total", `${rupees(b.total_with_gst)} with GST`);
   if (b.cancellation_fee != null) row("Cancellation fee", b.cancellation_fee ? rupees(b.cancellation_fee) : "None");
   row("Booking ID", b.booking_id ?? "Given once you say yes");
+  if (b.status === "pending") row("Status", "Waiting for the hotel to confirm");
   card.append(el("h3", "", title), list);
   $("transcript").querySelector(".empty")?.remove();
   $("transcript").append(card);

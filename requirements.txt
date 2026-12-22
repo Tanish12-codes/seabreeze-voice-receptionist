@@ -1,4 +1,4 @@
-# Lane A: brain
+# Agent and search
 groq
 python-dotenv
 tzdata
@@ -6,7 +6,7 @@ sentence-transformers
 faiss-cpu
 rank-bm25
 numpy
-# Lane B: voice + UI
+# Voice and web server
 fastapi
 uvicorn[standard]
 edge-tts

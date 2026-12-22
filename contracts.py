@@ -1,7 +1,4 @@
-"""The interface between Lane A (agent) and Lane B (voice + UI).
-
-Do not change this file in one lane only: agree the change with the other lane first.
-"""
+"""The interface between the agent and the voice server: a turn is a stream of these events."""
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Literal, Protocol, Union
 

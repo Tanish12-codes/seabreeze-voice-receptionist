@@ -38,6 +38,7 @@ let micLevel = 0;
 let lastTurn = 0;
 let silenceMs = 600;   // set by the server; ?silence=800 in the address overrides it, for comparing
 let totals = {};       // this conversation's response times by kind of turn
+let paused = null;   // a finished reply on hold while we find out whether a sound was speech
 let turn = null;   // the turn being answered: {id, kind, from, wait, guest, host, lines, audibleAt, latency}
 
 const player = new Player({
@@ -126,6 +127,14 @@ function onMessage(m) {
     if (turn) { cutTurn(); rest(); }
     return notice(m.message);
   }
+  if (paused && m.turn === turn?.id) {
+    if (m.type === "transcript") replacePaused();
+    else {   // a cough or other noise, or speech recognition is down
+      resumePaused();
+      if (!["silence", "too_short", "unclear"].includes(m.problem)) notice(UNHEARD[m.problem] ?? UNHEARD.error);
+      return;
+    }
+  }
   if (!turn || m.turn !== turn.id) return;   // left over from an interrupted turn
   switch (m.type) {
     case "transcript":
@@ -172,10 +181,35 @@ function beginTurn(kind, details = {}) {
   return turn.id;
 }
 
+// The reply was already complete on the server, so it can carry on after a cough.
+function pauseTurn() {
+  paused = turn;
+  turn = null;
+  player.pause();
+}
+function resumePaused() {
+  if (!paused) return;
+  turn = paused;
+  paused = null;
+  setState("speaking");
+  player.resume();
+}
+function replacePaused() {
+  const next = turn;
+  turn = paused;
+  paused = null;
+  cutTurn({ tellServer: false });
+  turn = next;
+  player.begin();
+  turn.guest = addTurn("guest", "You", "");
+  setState("thinking");
+}
+
 // Stops the reply at once and tells the server to stop working on it.
-function cutTurn() {
+function cutTurn({ tellServer = true } = {}) {
+  if (paused) { turn = paused; paused = null; }
   if (!turn) return;
-  send("interrupt");
+  if (tellServer) send("interrupt");
   player.stop();
   if (mic) mic.paused = false;
   if (turn.audibleAt) turn.host?.append(el("small", "", "Interrupted"));
@@ -192,9 +226,16 @@ function sendText(text) {
 
 function sendSpeech(wav, speechEnd, silenceWait) {
   if (!socket) return;
-  const id = beginTurn("voice", { from: speechEnd, wait: silenceWait });
-  turn.guest = addTurn("guest", "You", "…");
-  turn.guest.classList.add("pending");
+  const details = { from: speechEnd, wait: silenceWait };
+  let id;
+  if (paused) {   // decide what to do with the reply once we know whether this was speech
+    id = ++lastTurn;
+    turn = { id, kind: "voice", lines: [], ...details };
+  } else {
+    id = beginTurn("voice", details);
+    turn.guest = addTurn("guest", "You", "…");
+    turn.guest.classList.add("pending");
+  }
   const message = new Uint8Array(4 + wav.byteLength);
   new DataView(message.buffer).setUint32(0, id);
   message.set(new Uint8Array(wav), 4);
@@ -289,8 +330,10 @@ async function openMic() {
     onStart: () => {
       // Still waiting for the reply: the guest had only paused, so keep what they already said.
       const continues = turn?.kind === "voice" && !turn.audibleAt;
-      if (continues) turn.guest.remove();
-      cutTurn();
+      if (continues) turn.guest?.remove();
+      if (paused) turn = null;                                   // still deciding: listen on
+      else if (state === "speaking" && turn?.latency && mic.auto) pauseTurn();
+      else cutTurn();
       $("notice").hidden = true;
       setState("hearing");
       return continues;
@@ -326,10 +369,12 @@ async function openMic() {
 function showControls() {
   $("welcome").hidden = true;
   $("live").hidden = false;
-  $("modes").hidden = !mic;
+  $("modes").hidden = $("languages").hidden = !mic;
   $("enable-mic").hidden = Boolean(mic);
   $("new").disabled = false;
 }
+
+const sendLanguage = () => send("language", { language: document.querySelector("[name=language]:checked").value });
 
 let starting = null;
 function start(withMic, greet = true) {
@@ -344,6 +389,7 @@ function start(withMic, greet = true) {
       notice(e.message);
       return false;
     }
+    sendLanguage();
     if (withMic && !mic) await openMic();
     if (mic) mic.paused = false;
     showControls();
@@ -372,6 +418,7 @@ function clearPage() {
 preload().catch(() => {});   // failure is reported when the microphone is opened
 $("start").onclick = () => start(true);
 $("type-only").onclick = async () => { if (await start(false)) $("text").focus(); };
+document.querySelectorAll("[name=language]").forEach((radio) => { radio.onchange = sendLanguage; });
 $("reconnect").onclick = () => { clearPage(); start(Boolean(mic)); };
 $("enable-mic").onclick = async () => {
   $("notice").hidden = true;

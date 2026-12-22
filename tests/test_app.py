@@ -58,10 +58,11 @@ class SlowAgent(FakeAgent):
 def desk(monkeypatch):
     """Returns open(agent, speaker, heard) -> connected websocket."""
     client = TestClient(server.app)
-    sockets = []
+    sockets, languages = [], []
 
     def open_(agent=None, speaker=None, heard=None):
-        async def transcribe(_):
+        async def transcribe(_, language=None):
+            languages.append(language)
             return heard or Transcript("Do you have a room?", "en", 12.0)
         monkeypatch.setattr(server, "create_agent", lambda: agent or FakeAgent(0.01))
         monkeypatch.setattr(server, "speaker", speaker or FakeSpeaker())
@@ -71,6 +72,7 @@ def desk(monkeypatch):
         assert ws.receive_json()["type"] == "ready"
         return ws
 
+    open_.languages = languages
     yield open_
     for ws in sockets:
         ws.__exit__(None, None, None)
@@ -207,6 +209,15 @@ def test_odd_tool_results_do_not_break_the_turn(desk):
     assert until_done(ws, 1)[0]["args"] == {"day": "2027-01-08"}
 
 
+def test_chosen_language_is_used(desk):
+    ws = desk()
+    for turn, choice in enumerate(["auto", "hi", "en", "auto"], start=1):
+        ws.send_json({"type": "language", "language": choice})
+        ws.send_bytes(turn.to_bytes(4, "big") + b"wav")
+        until_done(ws, turn)
+    assert desk.languages == [None, "hi", "en", None]
+
+
 def test_reset_greets_again(desk):
     class Memory(FakeAgent):
         resets = 0
@@ -219,7 +230,7 @@ def test_reset_greets_again(desk):
 
 
 @pytest.mark.parametrize("bad", [
-    "not json", "[]", "null", "{}", '{"type":"text","turn":"x"}', '{"type":"nope"}', '{"type":"text","text":5}',
+    "not json", "[]", "null", "{}", '{"type":"text","turn":"x"}',  '{"type":"nope"}', '{"type":"language","language":"fr"}', '{"type":"text","text":5}',
     '{"type":"text","text":"  "}', '{"type":"text","text":"' + "a" * 1001 + '"}', "x" * 9000,
     b"", b"\0\0\0\1", b"0" * (server.MAX_AUDIO_BYTES + 1)])
 def test_bad_messages_are_refused_and_the_connection_survives(desk, bad):

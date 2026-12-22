@@ -21,9 +21,10 @@ Run it with `python app.py`, then open http://localhost:7860. `AGENT_MODE=fake` 
 
 ## Design choices
 
-- **Barge-in.** About 300 ms of speech stops playback at once. The server cancels the turn and waits for the agent to close before starting another. Every message carries its turn number, so late audio is dropped. In tests, noise bursts of 150 to 500 ms and a 200 ms scrap of speech did not interrupt; real speech did after 0.44 to 0.54 s.
+- **Barge-in.** About 300 ms of speech stops playback at once. If it was speech, the server cancels the turn and waits for the agent to close before starting another. Every message carries its turn number, so late audio is dropped. In tests, noise bursts of 150 to 500 ms and a 200 ms scrap of speech did not interrupt; real speech did after 0.44 to 0.54 s.
 - **Pauses.** `VAD_SILENCE_MS` (default 600) sets the silence that ends a turn; `?silence=800` in the address overrides it. If the guest carries on before the reply starts, both halves are joined and sent again as one utterance, so a short pause costs an extra Whisper call but loses no words.
-- **Hindi heard as Urdu.** Whisper can label spoken Hindi as Urdu or write it in Arabic script. Either sign triggers one retry with `language="hi"`.
+- **Hindi and English.** Whisper can hear Hindi as Urdu, Spanish or poor English. Any other language, or English with low confidence, is tried once more as Hindi and the better result is kept. The hint sent to Whisper is in both scripts, because an English-only hint turned "haan" into "Ha". The guest can also choose English or Hindi, which switches detection off and is the most reliable setting for a recording.
+- **Coughs.** A sound during a reply pauses it. If no words were said, the reply carries on from the same place; otherwise it is replaced. This costs one Whisper call. Whisper occasionally invents a word for a noise, so this is not perfect.
 - **Invented text.** On near-silence Whisper can produce phrases such as "Thanks for watching". Clips with almost no sound never reach the API. Otherwise a transcript is dropped only when two signals agree: a known false phrase, our own hint repeated, `no_speech_prob`, `avg_logprob`, `compression_ratio`, or very little sound. A short "yes" or "haan" raises at most one.
 - **Rate limits.** After a 429 no speech call is made until `retry-after` has passed, and the page says how long to wait.
 - **One Groq connection.** The client keeps connections open for 120 s. The default is 5 s, less than a normal gap between turns, which would mean a new TLS handshake nearly every time.
@@ -79,6 +80,7 @@ The browser numbers each turn, and ignores anything belonging to an earlier one.
 | `{"type":"text","turn","text"}` | Typed message, up to 1000 characters |
 | binary: 4-byte turn + WAV | Spoken message: 16-bit mono, up to 3.2 MB |
 | `{"type":"interrupt"}` | Stop the running turn |
+| `{"type":"language","language"}` | `auto`, `en` or `hi` |
 | `{"type":"reset","turn"}` | Forget the conversation and greet again |
 | `{"type":"latency","turn","total_ms","silence_wait_ms","filler_ms"}` | Browser timing, for the log |
 

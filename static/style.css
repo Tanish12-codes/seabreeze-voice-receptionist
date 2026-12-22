@@ -112,3 +112,7 @@ dl dd { font-variant-numeric: tabular-nums; }
   .turn { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Which language model answered */
+#model { margin-top: 6px; font-size: 14px; color: var(--soft); }
+#model.backup { padding: 8px 10px; border-radius: 8px; color: var(--ink); background: #fdebc8; }

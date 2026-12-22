@@ -296,3 +296,22 @@ def test_filler_only_when_the_answer_is_slow(desk, monkeypatch, gap, text, first
     assert lines[-1]["text"] == "It is ₹8,000." and not lines[-1]["filler"]   # written form on the page
     assert speaker.calls[-1][0] == "It is eight thousand rupees."             # spoken form in the voice
     assert got[-1]["sentences"] == len(lines) and got[-1]["latency"]["tts_ms"] is not None
+
+
+class NamedAgent(FakeAgent):
+    def __init__(self, model):
+        super().__init__(0)
+        self.model = model
+
+    async def stream_reply(self, user_text):
+        yield SentenceEvent("Happy to help.")
+        yield DoneEvent("Happy to help.", "en", 1, 2, self.model)
+
+
+@pytest.mark.parametrize("model, backup", [(server.settings.llm_model, False), (server.settings.llm_fallback_model, True)])
+def test_backup_model_is_reported_and_logged(desk, caplog, model, backup):
+    ws = desk(NamedAgent(model))
+    ws.send_json({"type": "text", "turn": 1, "text": "hello"})
+    done = until_done(ws, 1)[-1]
+    assert (done["model"], done["backup"]) == (model, backup)
+    assert ("backup model" in caplog.text) == backup

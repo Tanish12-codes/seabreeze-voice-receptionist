@@ -253,11 +253,16 @@ class Session:
             if filler:
                 await filler
             lines.put_nowait(None)
+        backup = bool(done and not done.error and settings.llm_fallback_model != settings.llm_model
+                      and done.model == settings.llm_fallback_model)
+        if backup:
+            log.warning("turn %d was answered by the backup model %s", turn, done.model)
         if filler_lang and done:
             latency.llm_ms = done.llm_first_sentence_ms
             self.latency = {turn: latency}
         await self.send("done", turn, sentences=seq, handoff=bool(done and done.handoff),
                         error=done.error if done else "no final event",
+                        model=done.model if done else "", backup=backup,
                         latency={"stt_ms": latency.stt_ms, "llm_ms": latency.llm_ms,
                                  "tts_ms": latency.tts_ms} if filler_lang else {})
 

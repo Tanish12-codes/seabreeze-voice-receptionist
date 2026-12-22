@@ -154,11 +154,20 @@ function onMessage(m) {
     case "notice": notice(m.message); break;
     case "done":
       turn.latency = m.latency;
+      if (m.model) showModel(m.model, m.backup);
       if (m.handoff) { $("handoff").hidden = false; scrollDown(); }
       reportLatency();
       player.finish(m.sentences ?? 0);
       break;
   }
+}
+
+function showModel(name, backup) {
+  const short = name.split("/").pop();
+  $("model").textContent = backup ? `Backup model in use: ${short}. The main model is unavailable or at its limit.`
+    : `Answered by ${short}`;
+  $("model").classList.toggle("backup", backup);
+  $("model").hidden = false;
 }
 
 // ---- turns ----
@@ -361,7 +370,7 @@ function clearPage() {
   $("total").textContent = "–";
   $("total-note").textContent = "No replies yet";
   $("spread").textContent = "";
-  $("filler-row").hidden = true;
+  $("filler-row").hidden = $("model").hidden = true;
   totals = {};
   for (const id of ["wait", "stt", "llm", "tts"]) {
     $(id).textContent = "–";

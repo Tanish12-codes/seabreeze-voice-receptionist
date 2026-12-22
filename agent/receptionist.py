@@ -1,7 +1,8 @@
 """The receptionist: LLM + tools + memory for one guest session.
 
 Rules that matter are enforced here in code, not only in the prompt:
-- a booking or cancellation is saved only if the guest saw the summary in an EARLIER turn;
+- a booking or cancellation is saved only if the guest got the summary in an EARLIER turn
+  and has now said yes;
 - a spoken price must have come from a tool result;
 - a spoken weekday must match its date;
 - the system prompt is never read out.
@@ -16,7 +17,8 @@ from typing import Any, AsyncIterator
 
 from agent.llm import Chunk, GroqLLM, LLMError, ToolCall, shared_llm
 from agent.prompt import LANGUAGE, RULES, build_system_prompt
-from agent.text import SentenceSplitter, amounts, detect_language, fix_weekdays, leaks, numbers
+from agent.text import (SentenceSplitter, amounts, continues, detect_language, fix_weekdays, leaks, numbers,
+                        says_yes)
 from contracts import AgentEvent, DoneEvent, Lang, SentenceEvent, ToolEvent
 from tools.hotel_tools import TOOL_SCHEMAS, HotelTools
 
@@ -56,6 +58,8 @@ class GroqReceptionist:
         self._turn_no = 0
         self._lang: Lang = "en"
         self._known_numbers: set[int] = set()
+        self._agreed = False                          # the guest's latest message is a yes
+        self._last_text = ""
         self._pending: tuple[str, int] | None = None  # (action, turn its summary was given)
         self._finished: dict[str, dict] = {}          # action -> result, so a repeat can't book twice
 
@@ -69,13 +73,15 @@ class GroqReceptionist:
         elapsed = lambda: (time.perf_counter() - start) * 1000
         user_text = user_text.strip()[:MAX_INPUT_CHARS]
         self._turn_no += 1
+        self._agreed = says_yes(user_text) and not continues(user_text, self._last_text)
+        self._last_text = user_text
         self._lang = lang = detect_language(user_text, self._lang)
 
         turn: list[dict] = [{"role": "user", "content": user_text}]
         spoken: list[str] = []      # everything said this turn
         unsaved: list[str] = []     # said since the last message added to `turn`
         first_ms: float | None = None
-        handoff, error = False, None
+        handoff, error, completed = False, None, False
 
         try:
             try:
@@ -124,8 +130,11 @@ class GroqReceptionist:
                 spoken.append(sentence)
                 unsaved.append(sentence)
                 yield SentenceEvent(sentence, lang)
+            completed = True
             yield DoneEvent(" ".join(spoken), lang, first_ms or elapsed(), elapsed(), self._llm.model, handoff, error)
         finally:  # also runs when the guest interrupts (aclose)
+            if not completed and self._pending and self._pending[1] == self._turn_no:
+                self._pending = None  # the summary was cut off, so it can't be agreed to
             if unsaved:
                 turn.append({"role": "assistant", "content": " ".join(unsaved)})
             self._turns = [*self._turns, turn][-MAX_TURNS:]
@@ -175,12 +184,15 @@ class GroqReceptionist:
         return ToolEvent(call.name, args, result, (time.perf_counter() - start) * 1000)
 
     def _confirm_first(self, name: str, args: dict) -> dict:
-        """First call: return a summary. Same call in a later turn: do it."""
+        """First call: return a summary. Same call in a later turn, after a yes: do it.
+
+        There is no `await` between saving and remembering the result, so an interruption
+        can't fall between them."""
         key = _action_key(name, args)
         if key in self._finished:
             return {**self._finished[key], "note": "This was already done earlier in the call."}
 
-        if self._pending and self._pending[0] == key and self._pending[1] < self._turn_no:
+        if self._pending and self._pending[0] == key and self._pending[1] < self._turn_no and self._agreed:
             result = self._tools.call(name, args)
             self._pending = None
             if result["ok"]:

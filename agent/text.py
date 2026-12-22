@@ -2,6 +2,7 @@
 import json
 import re
 from datetime import date
+from difflib import SequenceMatcher
 from typing import Any
 
 from contracts import Lang
@@ -55,6 +56,25 @@ class SentenceSplitter:
     def flush(self) -> list[str]:
         rest, self._buffer = clean(self._buffer), ""
         return [rest] if rest else []
+
+
+_YES = re.compile(
+    r"\b(?:yes|yeah|yep|yup|ok|okay|sure|correct|right|confirm|confirmed|go ahead|do it|book it|cancel it|proceed|"
+    r"perfect|fine|absolutely|of course|sounds good|haan?|haanji|ji|theek|thik|sahi|bilkul|kar do|kar dijiye|kar dein)\b"
+    r"|हाँ|हां|जी|ठीक|सही|बिल्कुल|बिलकुल|कर द|यस|ओके", re.I)
+_NO = re.compile(r"\s*(?:(?:no|nope|not|nahi|nahin|don'?t|wait|stop)\b|नहीं|नही|मत|रुक)", re.I)
+
+
+def says_yes(text: str) -> bool:
+    """A clear yes. When in doubt the answer is False, and the guest is simply asked again."""
+    return bool(_YES.search(text)) and not _NO.match(text)
+
+
+def continues(text: str, previous: str) -> bool:
+    """True if this is the previous message sent again with more added. That happens when
+    the guest pauses mid-sentence and the page joins both halves into one recording."""
+    words, before = (re.findall(r"\w+", t.lower()) for t in (text, previous))
+    return len(before) >= 4 and SequenceMatcher(None, before, words[:len(before)], autojunk=False).ratio() > 0.7
 
 
 _DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]

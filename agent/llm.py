@@ -36,6 +36,10 @@ class GroqLLM:
         self._client = groq.AsyncGroq(api_key=settings.groq_api_key, max_retries=0, timeout=10.0) \
             if settings.groq_api_key else None
 
+    async def close(self) -> None:
+        if self._client:
+            await self._client.close()
+
     async def stream(self, messages: list[dict], tools: list[dict], allow_tools: bool = True) -> AsyncIterator[Chunk]:
         if self._client is None:
             raise LLMError("GROQ_API_KEY is not set")
@@ -61,7 +65,9 @@ class GroqLLM:
                           allow_tools: bool) -> AsyncIterator[Chunk]:
         options: dict[str, Any] = {}
         if "gpt-oss" in model:
-            options = {"reasoning_effort": "low", "include_reasoning": False}
+            # The small backup model needs more thinking to follow corrections and remember details.
+            effort = "medium" if model.endswith("20b") else "low"
+            options = {"reasoning_effort": effort, "include_reasoning": False}
         response = await self._client.chat.completions.create(
             model=model, messages=messages, tools=tools, tool_choice="auto" if allow_tools else "none",
             temperature=0.3, max_completion_tokens=600, stream=True, **options)

@@ -5,7 +5,7 @@ import pytest
 from agent.llm import LLMError
 from agent.prompt import RULES, build_system_prompt
 from agent.receptionist import MAX_ROUNDS, GroqReceptionist
-from agent.text import SentenceSplitter, amounts, detect_language, leaks
+from agent.text import SentenceSplitter, amounts, detect_language, fix_weekdays, leaks
 from contracts import SentenceEvent
 from tests.conversations import ASHA, STAY
 from tests.fakes import Run, ScriptedLLM, call
@@ -140,10 +140,26 @@ def test_splitter():
     out = s.feed("Sure! Check-in is at 2 p.m. on Friday. It costs Rs. 5,040.50 in **total**. जी हाँ, पूल खुला है। Shall")
     assert out == ["Sure! Check-in is at 2 p.m. on Friday.", "It costs Rs. 5,040.50 in total.", "जी हाँ, पूल खुला है।"]
     assert s.feed(" I book?") == [] and s.flush() == ["Shall I book?"]
+    assert s.feed("How many guests?Which room would you like? ") == ["How many guests?", "Which room would you like?"]
 
 
 def test_amounts():
     assert amounts("₹4,500 or Rs. 800, 12 rupees and 9000 रुपये for 3 nights") == {4500, 800, 12, 9000}
+
+
+@pytest.mark.parametrize("said, corrected", [
+    ("Sunday 12 March to Tuesday 14 March", "Friday 12 March to Sunday 14 March"),
+    ("Monday, March 12 is free", "Friday, March 12 is free"),
+    ("Sunday, the 12th of March", "Friday, the 12th of March"),
+    ("Friday 12 March", "Friday 12 March"), ("Monday 1 January", "Saturday 1 January"),
+    ("Friday 31 February", "Friday 31 February"), ("Open Monday to Friday", "Open Monday to Friday")])
+def test_wrong_weekdays_are_corrected(said, corrected):
+    assert fix_weekdays(said, date(2027, 3, 2)) == corrected
+
+
+async def test_guest_never_hears_a_wrong_weekday(tools):
+    run, _ = start(tools, "You are arriving on Sunday 12 March.")
+    assert (await run.say("when do I arrive")).reply == "You are arriving on Friday 12 March."
 
 
 def test_leak_check():
@@ -153,7 +169,7 @@ def test_leak_check():
 
 def test_calendar():
     tuesday = build_system_prompt(date(2027, 3, 2))
-    assert "Friday 5 March 2027 (2027-03-05)" in tuesday
+    assert "Friday 5 March = 2027-03-05" in tuesday
     assert '"This weekend" means check-in 2027-03-05, check-out 2027-03-07' in tuesday
     assert '"Next weekend" means check-in 2027-03-12, check-out 2027-03-14' in tuesday
     assert '"This weekend" means check-in 2027-03-06, check-out 2027-03-07' in build_system_prompt(date(2027, 3, 6))

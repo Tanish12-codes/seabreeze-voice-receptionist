@@ -91,7 +91,7 @@ def test_last_rooms_are_never_oversold(tools):
 def test_preview_does_not_save(tools):
     r = tools.preview_booking(name="Asha", phone="9876543210", room_type="villa", check_in=day(1),
                               check_out=day(2), guests=2)
-    assert r["ok"] and r["total_with_gst"] == 13440
+    assert r["ok"] and r["total_with_gst"] == 13440 and r["say_phone"] == "9 8 7 6 5, 4 3 2 1 0"
     with connect(tools.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM bookings").fetchone()[0] == 0
 

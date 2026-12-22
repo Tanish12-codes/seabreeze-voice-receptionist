@@ -1,6 +1,7 @@
 """Text helpers: language detection, sentence splitting and safety checks on what is spoken."""
 import json
 import re
+from datetime import date
 from typing import Any
 
 from contracts import Lang
@@ -28,7 +29,7 @@ _ABBREVIATION = re.compile(r"(?:\b(?:mr|mrs|ms|dr|rs|st|no|approx|a\.m|p\.m|e\.g
 
 def clean(text: str) -> str:
     """Remove markdown that would sound wrong when read aloud."""
-    text = re.sub(r"[*_`#]+", "", text)
+    text = re.sub(r"[*_`#]+", "", text).replace("\u2011", "-")
     text = re.sub(r"^\s*[-•]\s+", "", text, flags=re.M)
     return " ".join(text.split())
 
@@ -43,7 +44,7 @@ class SentenceSplitter:
     def feed(self, text: str) -> list[str]:
         self._buffer += text
         done, start = [], 0
-        for match in re.finditer(r"[.!?।]+[\"')]*(?=\s)|\n+", self._buffer):
+        for match in re.finditer(r"[.!?।]+[\"')]*(?=\s)|[!?।]+(?=[^\W\d_])|\n+", self._buffer):
             piece = self._buffer[start:match.end()].strip()
             if len(piece) >= self._min and not _ABBREVIATION.search(piece):
                 done.append(clean(piece))
@@ -54,6 +55,29 @@ class SentenceSplitter:
     def flush(self) -> list[str]:
         rest, self._buffer = clean(self._buffer), ""
         return [rest] if rest else []
+
+
+_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+_DAY_AND_DATE = re.compile(
+    rf"\b({'|'.join(_DAYS)})(,? (?:the )?)(?:(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({'|'.join(_MONTHS)})"
+    rf"|({'|'.join(_MONTHS)}) (\d{{1,2}}))\b", re.I)
+
+
+def fix_weekdays(sentence: str, today: date) -> str:
+    """Correct "Sunday 12 March" when the coming 12 March is a Friday."""
+    def fix(match: re.Match) -> str:
+        day, month = int(match[3] or match[6]), (match[4] or match[5]).capitalize()
+        for year in (today.year, today.year + 1):
+            try:
+                actual = date(year, _MONTHS.index(month) + 1, day)
+            except ValueError:
+                continue
+            if actual >= today:
+                return _DAYS[actual.weekday()] + match[0][len(match[1]):]
+        return match[0]
+    return _DAY_AND_DATE.sub(fix, sentence)
 
 
 _MONEY = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:rupees?\b|rupaye\b|rupay\b|rs\b|inr\b|रुप|/-)", re.I)

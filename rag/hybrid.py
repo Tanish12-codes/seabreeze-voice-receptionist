@@ -87,18 +87,20 @@ class HybridIndex:
     def _embed(self, texts: list[str]) -> np.ndarray:
         return self._model.encode(texts, normalize_embeddings=True, show_progress_bar=False).astype("float32")
 
-    def search(self, query: str, top_k: int = 3, pool: int = 8) -> dict[str, Any]:
+    def rank(self, query: str, pool: int = 8) -> tuple[list[int], list[int], float]:
+        """Chunk numbers by meaning, by keywords, and the best cosine similarity."""
+        similarity, ids = self._faiss.search(self._embed([query]), pool)
+        scores = self._bm25.get_scores(tokenize(query))
+        sparse = [int(i) for i in np.argsort(-scores, kind="stable")[:pool] if scores[i] > 0]
+        return [int(i) for i in ids[0] if i >= 0], sparse, float(similarity[0][0])
+
+    def search(self, query: str, top_k: int = 3) -> dict[str, Any]:
         query = query.strip()[:300]
         if not query:
             return {"ok": True, "found": False, "results": []}
-        similarity, ids = self._faiss.search(self._embed([query]), pool)
-        dense = [int(i) for i in ids[0] if i >= 0]
-        words = tokenize(query)
-        scores = self._bm25.get_scores(words)
-        sparse = [int(i) for i in np.argsort(-scores)[:pool] if scores[i] > 0]
-
-        title_hit = any(self._title_words[i] & set(words) for i in sparse[:1])
-        if similarity[0][0] < MIN_SIMILARITY and not title_hit:
+        dense, sparse, similarity = self.rank(query)
+        title_hit = any(self._title_words[i] & set(tokenize(query)) for i in sparse[:1])
+        if similarity < MIN_SIMILARITY and not title_hit:
             return {"ok": True, "found": False, "results": [],
                     "note": "Nothing about this in the hotel information. Say so and offer transfer_to_human."}
         return {"ok": True, "found": True, "results": [

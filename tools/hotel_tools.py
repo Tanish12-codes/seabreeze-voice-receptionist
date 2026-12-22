@@ -35,12 +35,25 @@ def clean_phone(phone: str) -> str:
     return digits
 
 
+def say_digits(number: str) -> str:
+    """'9876543210' -> '9 8 7 6 5, 4 3 2 1 0', so speech reads it digit by digit with a pause."""
+    half = len(number) // 2
+    return ", ".join(" ".join(part) for part in (number[:half], number[half:]))
+
+
 def clean_booking_id(booking_id: str) -> str:
     """Accept 'SB-482915', 'sb 482915' or '4 8 2 9 1 5'."""
     digits = re.sub(r"\D", "", str(booking_id))
     if len(digits) != 6:
         raise ToolError("Booking IDs have 6 digits. Ask the guest to repeat it.")
     return f"SB-{digits}"
+
+
+def stay_dates(check_in: str | date, check_out: str | date) -> Result:
+    """Dates for the next tool call, plus the wording to say, so the model never works out a weekday."""
+    start, end = date.fromisoformat(str(check_in)), date.fromisoformat(str(check_out))
+    say = lambda d: f"{d:%A} {d.day} {d:%B}"
+    return {"check_in": str(start), "check_out": str(end), "say_dates": f"{say(start)} to {say(end)}"}
 
 
 class HotelTools:
@@ -129,7 +142,7 @@ class HotelTools:
                 if left and guests <= room["max_guests"]:
                     options.append({"room_type": room["name"], "rooms_left": left, "max_guests": room["max_guests"],
                                     "total_with_gst": self._price(room, start, end)["total_with_gst"]})
-            stay = {"ok": True, "check_in": str(start), "check_out": str(end), "guests": guests}
+            stay = {"ok": True, **stay_dates(start, end), "guests": guests}
             if str(room_type).strip().lower() in ("", "any", "all"):
                 return {**stay, "available": bool(options), "options": options}
 
@@ -145,7 +158,7 @@ class HotelTools:
         with connect(self.db_path) as conn:
             room = self._room(conn, room_type)
             start, end = self._dates(conn, check_in, check_out)
-            return {"ok": True, "room_type": room["name"], "check_in": str(start), "check_out": str(end),
+            return {"ok": True, "room_type": room["name"], **stay_dates(start, end),
                     **self._price(room, start, end)}
 
     def _checked_booking(self, conn: sqlite3.Connection, name: str, phone: str, room_type: str,
@@ -162,15 +175,16 @@ class HotelTools:
             raise ToolError(f"{room['name']} sleeps at most {room['max_guests']} guests.")
         if not self._rooms_left(conn, room["name"], start, end):
             raise ToolError(f"{room['name']} is sold out for those dates.")
-        return {"name": name, "phone": phone, "room_type": room["name"], "check_in": str(start),
-                "check_out": str(end), "guests": guests,
+        return {"name": name, "phone": phone, "room_type": room["name"],
+                **stay_dates(start, end), "guests": guests,
                 "total_with_gst": self._price(room, start, end)["total_with_gst"]}
 
     def preview_booking(self, **details: Any) -> Result:
         """Validate and price a booking without saving it (not exposed to the LLM)."""
         try:
             with connect(self.db_path) as conn:
-                return {"ok": True, **self._checked_booking(conn, **details)}
+                booking = self._checked_booking(conn, **details)
+                return {"ok": True, **booking, "say_phone": say_digits(booking["phone"])}
         except ToolError as e:
             return {"ok": False, "error": str(e)}
         except TypeError:
@@ -211,8 +225,8 @@ class HotelTools:
         with connect(self.db_path) as conn:
             row = self._find(conn, booking_id)
             result = {"ok": True, "booking_id": row["id"], "status": row["status"], "name": row["guest_name"],
-                      "phone_ending": row["phone"][-4:], "room_type": row["room_type"], "check_in": row["check_in"],
-                      "check_out": row["check_out"], "guests": row["guests"], "total_with_gst": row["total"]}
+                      "phone_ending": row["phone"][-4:], "room_type": row["room_type"],
+                      **stay_dates(row["check_in"], row["check_out"]), "guests": row["guests"], "total_with_gst": row["total"]}
             if row["status"] == "confirmed":
                 result["cancellation_fee_now"] = self._cancel_fee(conn, row)
             return result

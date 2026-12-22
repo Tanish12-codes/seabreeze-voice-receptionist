@@ -3,6 +3,7 @@
 Rules that matter are enforced here in code, not only in the prompt:
 - a booking or cancellation is saved only if the guest saw the summary in an EARLIER turn;
 - a spoken price must have come from a tool result;
+- a spoken weekday must match its date;
 - the system prompt is never read out.
 """
 import asyncio
@@ -15,7 +16,7 @@ from typing import Any, AsyncIterator
 
 from agent.llm import Chunk, GroqLLM, LLMError, ToolCall, shared_llm
 from agent.prompt import LANGUAGE, RULES, build_system_prompt
-from agent.text import SentenceSplitter, amounts, detect_language, leaks, numbers
+from agent.text import SentenceSplitter, amounts, detect_language, fix_weekdays, leaks, numbers
 from contracts import AgentEvent, DoneEvent, Lang, SentenceEvent, ToolEvent
 from tools.hotel_tools import TOOL_SCHEMAS, HotelTools
 
@@ -140,7 +141,9 @@ class GroqReceptionist:
         return messages
 
     def _safe(self, sentence: str, lang: Lang, spoken: list[str]) -> str:
-        """Swap a sentence that breaks a rule for a safe line (said at most once per turn)."""
+        """Correct weekdays, and swap a sentence that breaks a rule for a safe line
+        (said at most once per turn)."""
+        sentence = fix_weekdays(sentence, self._tools.today)
         problem = None
         if amounts(sentence) - self._known_numbers:
             problem = "price"

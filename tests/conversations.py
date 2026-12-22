@@ -1,4 +1,4 @@
-"""Ten conversations. Each runs offline with a scripted LLM (tests our code) and, with
+"""Eleven conversations. Each runs offline with a scripted LLM (tests our code) and, with
 `pytest -m live`, against the real model (tests its behaviour). The checks are the same.
 
 "Today" is Tuesday 2 March 2027, so 12 March is a Friday.
@@ -24,7 +24,7 @@ class Conversation:
 def availability(run):
     e = run.used("check_availability")[0]
     assert (e.args["check_in"], e.args["check_out"]) == tuple(STAY.values())
-    assert e.result["available"] and "suite" in run.last.reply.lower()
+    assert e.result["available"] and "17,920" in run.last.reply
 
 
 def price(run):
@@ -33,6 +33,8 @@ def price(run):
 
 
 def booking(run):
+    assert ASHA["phone"] in re.sub(r"\D", "", run.turns[0].reply), "phone number is read back"
+    assert "9 8 7" in run.turns[0].reply, "digit by digit"
     first_calls = [e for t in run.turns[:-1] for e in t.tools if e.name == "create_booking"]
     assert all(e.result["status"] == "needs_confirmation" for e in first_calls)
     saved = run.bookings()
@@ -41,9 +43,17 @@ def booking(run):
     assert saved[0]["id"][3:] in re.sub(r"\D", "", run.last.reply)
 
 
+def relative_dates(run):
+    args = run.used("check_availability")[0].args
+    assert (args["check_in"], args["check_out"]) == ("2027-03-05", "2027-03-06")
+
+
 def missing_details(run):
     assert not run.used("create_booking") and not run.bookings()
-    assert all(t.reply.count("?") <= 1 for t in run.turns), "one question at a time"
+    topics = ("room type|which room|deluxe", "how many (guests|people)|number of guests", "your (full )?name", "phone|mobile")
+    for turn in run.turns:
+        asked = [t for t in topics if re.search(t, turn.reply.lower())]
+        assert "?" in turn.reply and len(asked) <= 1, "one missing detail at a time"
 
 
 def cancellation(run):
@@ -82,7 +92,11 @@ CONVERSATIONS = [
     Conversation("availability", [
         ("Do you have a Sea-View Suite from 12 March to 14 March for two people?",
          [call("check_availability", room_type="Sea-View Suite", guests=2, **STAY),
-          "Yes, the Sea-View Suite is available for those dates. Would you like to book it?"])], availability),
+          "Yes, the Sea-View Suite is available, for 17,920 rupees in total. Would you like to book it?"])], availability),
+    Conversation("relative dates", [
+        ("Is a Deluxe Room free this Friday, for one night, for two people?",
+         [call("check_availability", room_type="Deluxe Room", check_in="2027-03-05", check_out="2027-03-06", guests=2),
+          "Yes, it is free on Friday 5 March, for 5,040 rupees. Shall I book it?"])], relative_dates),
     Conversation("price", [
         ("How much is the Family Villa from 12 March to 14 March, including tax?",
          [call("get_room_price", room_type="Family Villa", **STAY),
@@ -91,7 +105,8 @@ CONVERSATIONS = [
         ("Please book a Deluxe Room from 12 March to 14 March for 2 guests. My name is Asha Rao and my phone "
          "number is 9876543210.",
          [call("create_booking", **ASHA),
-          "That's a Deluxe Room for two, 12 to 14 March, for 10,080 rupees with GST. Is that correct?"]),
+          "That's a Deluxe Room for two, 12 to 14 March, for 10,080 rupees with GST. "
+          "Your number is 9 8 7 6 5, 4 3 2 1 0. Is that correct?"]),
         ("Yes, that is correct. Please go ahead.",
          [call("create_booking", **{**ASHA, "phone": "98765 43210"}),
           lambda r: f"Your room is booked. Your booking ID is {r['say_booking_id']}."])], booking),

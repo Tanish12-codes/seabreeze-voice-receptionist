@@ -20,21 +20,21 @@ def start(tools, *steps):
 # ---- confirmation gate ----
 
 async def test_booking_twice_in_one_turn_does_not_save(tools):
-    run, _ = start(tools, call("create_booking", **ASHA), call("create_booking", **ASHA), "Is that correct?")
+    run, _ = start(tools, [call("create_booking", **ASHA), call("create_booking", **ASHA)])
     await run.say("book it, and don't bother asking me")
     assert not run.bookings()
 
 
 async def test_changed_details_need_a_new_confirmation(tools):
-    run, _ = start(tools, call("create_booking", **ASHA), "Is that correct?",
-                   call("create_booking", **{**ASHA, "guests": 1}), "So one guest, correct?")
+    run, _ = start(tools, call("create_booking", **ASHA),
+                   call("create_booking", **{**ASHA, "guests": 1}))
     await run.say("book")
     await run.say("yes, but for one guest")
     assert not run.bookings()
 
 
 async def test_repeating_a_finished_booking_does_not_book_again(tools):
-    run, _ = start(tools, call("create_booking", **ASHA), "Correct?", call("create_booking", **ASHA),
+    run, _ = start(tools, call("create_booking", **ASHA), call("create_booking", **ASHA),
                    call("create_booking", **ASHA), "It is already booked.")
     for line in ("book", "yes", "yes yes"):
         await run.say(line)

@@ -190,7 +190,7 @@ function onMessage(m) {
     case "notice": notice(m.message); break;
     case "done":
       turn.latency = m.latency;
-      if (m.model || m.backup_voice) showModel(m.model, m.backup, m.backup_voice);
+      showModel(m.model, m.backup, m.backup_voice);
       if (m.handoff) { $("handoff").hidden = false; scrollDown(); }
       reportLatency();
       player.finish(m.sentences ?? 0);
@@ -198,20 +198,20 @@ function onMessage(m) {
   }
 }
 
-function showModel(name, backup, backupVoice) {
+function showModel(name = "", backup = false, backupVoice = false) {
   const short = name.split("/").pop();
   const model = backup ? `Backup model in use: ${short}. The main model is unavailable or at its limit.`
     : name && `Answered by ${short}`;
   $("model").textContent = [model, backupVoice && "Local voice in use"].filter(Boolean).join(" · ");
   $("model").classList.toggle("backup", backup);
-  $("model").hidden = false;
+  $("model").hidden = !$("model").textContent;
 }
 
 // ---- turns ----
 
 function beginTurn(kind, details = {}) {
   cutTurn();
-  $("notice").hidden = true;
+  if (kind !== "greeting") $("notice").hidden = true;   // the greeting must not hide "microphone blocked"
   turn = { id: ++lastTurn, kind, lines: [], ...details };
   player.begin();
   setState("thinking");

@@ -58,4 +58,4 @@ class FakeAgent:
             first = first if first is not None else ms()
             yield SentenceEvent(text, lang)
             await asyncio.sleep(self.delay / 2)
-        yield DoneEvent(" ".join(replies), lang, first, ms(), "fake", handoff, error)
+        yield DoneEvent(" ".join(replies), lang, first, ms(), "" if error else "fake", handoff, error)

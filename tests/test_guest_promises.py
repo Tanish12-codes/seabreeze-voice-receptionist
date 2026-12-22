@@ -14,7 +14,6 @@ from tests.fakes import Run, ScriptedLLM, call
 
 ROOT = Path(__file__).parent.parent
 BOOK = call("create_booking", **ASHA)
-SUMMARY = "Deluxe Room, 10,080 rupees. Is that correct?"
 
 
 def start(tools, *steps):
@@ -28,7 +27,7 @@ def start(tools, *steps):
     ("जी हाँ", "नोट कर ली है", "होटल इसे कन्फर्म करेगा"),
     ("haan ji, theek hai", "note kar li hai", "Hotel ise confirm karega")])
 async def test_a_saved_booking_is_pending_and_the_words_come_from_code(tools, yes, noted, hotel):
-    run = start(tools, BOOK, SUMMARY, BOOK)   # no LLM step after the save
+    run = start(tools, BOOK, BOOK)   # no LLM step after the save
     await run.say("book it")
     turn = await run.say(yes)
     saved, = run.bookings()

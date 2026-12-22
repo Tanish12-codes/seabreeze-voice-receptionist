@@ -10,8 +10,11 @@ Built with free tools only: Groq (Whisper and `gpt-oss-120b`), edge-tts with a l
 - **Tool calling.** Seven tools cover availability, prices, bookings, hotel questions and handing over to a person.
 - **Grounded answers.** Prices come from the database and policies from a hybrid search over the hotel FAQ.
 - **Safety in code, not only in the prompt:**
-  - Nothing is booked or cancelled until the whole summary has been played (or shown) to the guest and they have said yes in a later message. The browser reports which sentences started playing. A refusal or correction anywhere in the reply ("yes, no wait", "haan, mat karo") stops it.
-  - A rupee amount that didn't come from a tool is never spoken, whether written in digits or words. Dates, guest counts and phone digits don't count as prices.
+  - Nothing is booked or cancelled until the whole summary has been played (or shown) to the guest and they have said yes in a later message. Code, not the language model, reads out that summary: room, dates, guests, total and phone number, or the booking ID, room, dates and any fee for a cancellation. The browser reports which sentences started playing. A question, a refusal or a change is not a yes ("yes, no wait", "yes, but for 1 guest", "haan, mat karo"), and after a refusal or change the guest hears a new summary first.
+  - A rupee amount that didn't come from a tool is replaced before it is spoken, in digits or words. So is a number of 1,000 or more next to a word like "total" or "cost", even without "rupees". Dates, guest counts, phone numbers and booking IDs don't count as prices.
+  - Discounts and free rooms offered by the language model are replaced. Free breakfast, Wi-Fi and parking are real and can be mentioned.
+  - A price for a room that is sold out on those dates comes marked as sold out.
+  - After two failed replies in a row she offers the front desk, and a yes connects the guest without needing the language model.
   - A booking is saved as `pending`, and fixed words tell the guest: "I've noted your booking request. The hotel will confirm it." A sentence claiming it is confirmed or booked is replaced, in English, Hindi and Hinglish.
   - Obvious health, medicine and treatment questions go straight to the front desk without reaching the language model, and a reply that strays into health advice is stopped. Spa timings and prices are answered normally.
   - She introduces herself as the virtual assistant. "Are you human?" gets a fixed answer, and a sentence claiming to be human is replaced.
@@ -96,7 +99,7 @@ To use only the local voice, set `TTS_ENGINE=local` in `.env`.
 ## Things to say
 
 - "Do you have a Sea-View Suite from the 8th to the 10th of January for two people?"
-- "How much is the Family Villa for the same dates, including tax?"
+- "How much is the Family Villa from the 15th to the 17th of January, including tax?"
 - "Is a Deluxe Room free on Friday, no sorry, Saturday?"
 - "Please book it. My name is Rohan Mehta and my number is 98765 43210."
 - While it is talking: "Wait, make it three people."
@@ -147,21 +150,21 @@ The target is under 2 seconds. **Hands-free replies that use a tool miss it.** P
 
 ### Tests
 
-- **377 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
+- **520 offline tests**, including 11 scripted conversations and an interruption at 16 different points while a booking is being saved.
 - **Live, main model:** all 11 conversations and 4 mid-sentence corrections pass. These passes come from several runs, because after each fix only the affected conversations were run again.
 - **Live, by voice:** one five-message conversation with recorded guest speech, covering availability, price, a booking and an interruption that changed the number of guests. It saved exactly one correct booking.
 - **Live, by voice, with the local voice:** a second conversation of six messages. After "make it three people" the model read back a summary without asking the booking tool for one, so the safety check refused the first yes and the guest was asked again. Nothing wrong was saved. After the fix, the same correction booked correctly on the first yes in 2 of 2 typed live runs; the voice conversation and the other live tests were not repeated.
-- **Not repeated live** since bookings became requests, health questions were handed over and the greeting changed; those rules are covered by offline tests only.
+- **Not repeated live** since bookings became requests, health questions were handed over, the greeting changed and code began reading out the summary; those rules are covered by offline tests only.
 - **Not tested:** a real microphone, and the Docker build.
 
 ## Known limitations
 
 - **edge-tts is an unofficial service** and can be slow or unavailable, as it was during one voice test. The local Piper voice then takes over for two minutes at a time, so the voice changes. If Piper is missing too, the browser's own voice is used.
 - **The local voice is a compromise.** English is a British voice, not an Indian one. Hinglish uses the Hindi voice with common words rewritten in Devanagari; less common words may be mispronounced.
-- **The backup model is weaker.** `gpt-oss-20b` answers when the main model fails or reaches its limit, and the page says so. It still fails the live booking test: it asked an extra question before reading the details back. It saved nothing without a yes.
-- **Small free quota.** Groq allowed 100 requests a day per model and 8,000 tokens a minute. A reply that uses a tool takes at least two requests.
+- **The backup model is weaker.** `gpt-oss-20b` answers when the main model fails or reaches its limit, and the page says so. It failed the live booking test: it asked an extra question before starting the booking. That test was not repeated since code began reading out the summary. It saved nothing without a yes.
+- **Small free quota.** Groq allowed 100 requests a day per model and 8,000 tokens a minute. Most replies that use a tool take at least two requests; reading out a booking summary or saving a booking usually takes one.
 - **No identity check.** Anyone with a booking ID can look up or cancel that booking.
-- **Word lists catch the obvious cases.** An unusually worded health question or claim could still get past them; the prompt is the second line of defence.
+- **Word lists catch the obvious cases.** An unusually worded health question, claim, offer or price could still get past them; the prompt is the second line of defence.
 - **A handover is only a message.** No real phone call is made.
 
 ## Tax rate

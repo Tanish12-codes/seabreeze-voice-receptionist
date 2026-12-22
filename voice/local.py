@@ -33,7 +33,7 @@ karti करती|kijiye कीजिए|kitna कितना|kitne कित�
 logon लोगों|maaf माफ़|madad मदद|main मैं|mein में|mera मेरा|meri मेरी|mil मिल|milega मिलेगा|nahi नहीं|nahin नहीं|naam नाम|namaste नमस्ते|
 par पर|paas पास|phir फिर|raat रात|raaton रातों|rahega रहेगा|rahi रही|rahe रहे|sahi सही|sakta सकता|sakte सकते|sakti सकती|se से|
 shukriya शुक्रिया|sirf सिर्फ़|tak तक|theek ठीक|thik ठीक|to तो|toh तो|wala वाला|wale वाले|yahan यहाँ|yeh यह|ye ये|zaroor ज़रूर|
-subah सुबह|shaam शाम|baje बजे|kamra कमरा|kamre कमरे|gaya गया|gayi गई|hua हुआ|kul कुल|rupaye रुपये|swagat स्वागत|dikkat दिक्कत|
+subah सुबह|shaam शाम|baje बजे|kamra कमरा|kamre कमरे|gaya गया|gayi गई|hua हुआ|kul कुल|rupaye रुपये|swagat स्वागत|dikkat दिक्कत|saath साथ|ise इसे|doon दूँ|
 hundred सौ|thousand हज़ार|lakh लाख|crore करोड़|rupees रुपये|total टोटल|point दशमलव|percent प्रतिशत"""
 _HINDI = dict(pair.split() for pair in _PAIRS.replace("\n", "").split("|"))
 _HINDI.update({number(n): number(n, hindi=True) for n in range(100)})   # prices arrive as English words

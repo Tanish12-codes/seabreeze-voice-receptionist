@@ -46,17 +46,24 @@ def _evaluate(parts: list[Number]) -> int:
     return int(total + current)
 
 
-def _read(tokens: list[str]) -> int | None:
-    """The number at the start of `tokens`; "and" is allowed only after hundred, thousand and so on."""
+def _run(tokens: list[str], start: int = 0) -> tuple[int | None, int]:
+    """The number starting at `start`, and where it ends.
+    "And" is allowed only after hundred, thousand and so on."""
     parts: list[Number] = []
-    for i, token in enumerate(tokens):
-        part = _parse(token)
+    end = start
+    for i in range(start, len(tokens)):
+        part = _parse(tokens[i])
         if part:
             parts.append(part)
-        elif not (token == "and" and parts and parts[-1][0] == "scale" and i + 1 < len(tokens)
+            end = i + 1
+        elif not (tokens[i] == "and" and parts and parts[-1][0] == "scale" and i + 1 < len(tokens)
                   and _parse(tokens[i + 1])):
             break
-    return _evaluate(parts) if parts else None
+    return (_evaluate(parts) if parts else None), end
+
+
+def _read(tokens: list[str]) -> int | None:
+    return _run(tokens)[0]
 
 
 def _read_back(tokens: list[str]) -> int | None:
@@ -69,10 +76,41 @@ def _read_back(tokens: list[str]) -> int | None:
     return _read(tokens[start:]) if start < len(tokens) else None
 
 
+_PRICE_WORDS = set(map(_plain, """total totals subtotal cost costs costing price prices priced rate rates charge charges fee
+    bill amount tariff pay quote quoted comes kul keemat kimat qeemat kiraya kiraaya daam kharch kharcha lagega lagenge
+    कुल टोटल कीमत किराया दाम खर्च खर्चा शुल्क रेट लागत बिल लगेगा लगेंगे""".split()))
+_ID_WORDS = set(map(_plain, "number phone mobile id sb pin pincode नंबर फ़ोन फोन मोबाइल आईडी पिन".split()))
+_MONTHS = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+           "december", "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"}
+
+
+def _bare_prices(tokens: list[str]) -> set[int]:
+    """Numbers of 1,000 or more close to a word like total or cost, with no currency given.
+    Years, phone numbers and booking IDs are left out."""
+    found, i = set(), 0
+    while i < len(tokens):
+        value, end = _run(tokens, i)
+        if value is None:
+            i += 1
+            continue
+        numerals = [t for t in tokens[i:end] if t[0].isdigit()]
+        year = len(numerals) == end - i == 1 and re.fullmatch(r"20\d\d", tokens[i]) \
+            and set(tokens[max(0, i - 2):i]) & (_MONTHS | {"in", "for", "year"})
+        reference = len(numerals) == 1 and re.fullmatch(r"\d{6}|\d{10,}", numerals[0])
+        if value >= 1000 and len(numerals) < 2 and not year:
+            before = next((t for t in reversed(tokens[max(0, i - 8):i])
+                           if t in _PRICE_WORDS or t in _ID_WORDS or (reference and t in ("booking", "reservation"))), None)
+            if before in _PRICE_WORDS or (before is None and not reference and _PRICE_WORDS & set(tokens[end:end + 4])):
+                found.add(value)
+        i = end
+    return found
+
+
 def amounts(text: str) -> set[int]:
-    """Every rupee amount mentioned, plus anything of 100 or more quoted "per night"."""
+    """Every rupee amount mentioned, anything of 100 or more quoted "per night", and any number of
+    1,000 or more next to a price word."""
     tokens = [_plain(t) for t in _TOKEN.findall(text)]
-    found = set()
+    found = _bare_prices(tokens)
     for i, token in enumerate(tokens):
         value = None
         if token in _BEFORE:

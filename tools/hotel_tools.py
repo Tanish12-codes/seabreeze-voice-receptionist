@@ -166,8 +166,9 @@ class HotelTools:
         with connect(self.db_path) as conn:
             room = self._room(conn, room_type)
             start, end = self._dates(conn, check_in, check_out)
-            return {"ok": True, "room_type": room["name"], **stay_dates(start, end),
-                    **self._price(room, start, end)}
+            result = {"ok": True, "room_type": room["name"], **stay_dates(start, end),
+                      **self._price(room, start, end), "available": bool(self._rooms_left(conn, room["name"], start, end))}
+            return result if result["available"] else {**result, "reason": "Sold out for those dates"}
 
     def _checked_booking(self, conn: sqlite3.Connection, name: str, phone: str, room_type: str,
                          check_in: str, check_out: str, guests: int) -> Result:
@@ -277,14 +278,14 @@ TOOL_SCHEMAS = [
     _tool("check_availability", "Check free rooms for dates; also returns the total price.",
           room_type=("string", "Deluxe Room, Sea-View Suite, Family Villa, or 'any'"),
           check_in=_DAY, check_out=_DAY, guests=("integer", "")),
-    _tool("get_room_price", "Total price for a stay including 12% GST.",
+    _tool("get_room_price", "Total price for a stay including 12% GST, and whether the room is sold out.",
           room_type=_ROOM, check_in=_DAY, check_out=_DAY),
-    _tool("create_booking", "Request a booking. Call once you have every detail; the first call returns a summary "
-          "to read to the guest, and calling again after they say yes saves the request as pending.",
+    _tool("create_booking", "Request a booking. Call once you have every detail; the first call has a summary "
+          "read to the guest, and calling again after they say yes saves the request as pending.",
           name=("string", "Name the guest gave"), phone=("string", "Phone the guest gave"),
           room_type=_ROOM, check_in=_DAY, check_out=_DAY, guests=("integer", "")),
     _tool("get_booking", "Look up a booking.", booking_id=("string", "6 digits")),
-    _tool("cancel_booking", "Cancel a booking. The first call returns details to confirm with the guest; "
+    _tool("cancel_booking", "Cancel a booking. The first call has the details read to the guest; "
           "calling again after they say yes cancels it.", booking_id=("string", "6 digits")),
     _tool("search_hotel_info", "Search hotel facts: rooms, rates, amenities, policies, food, transport, attractions.",
           query=("string", "Short search query, always in English")),

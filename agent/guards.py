@@ -37,15 +37,16 @@ def claims_confirmed(sentence: str) -> bool:
 
 _MEDICAL = re.compile(
     r"\b(?:medicines?|medications?|medical|paracetamol|ibuprofen|aspirin|crocin|dolo|antibiotics?|insulin|dos(?:e|age)|"
-    r"prescriptions?|pregnan\w+|diabet\w+|blood pressure|asthma\w*|allerg\w+|arthritis|fever|migraines?|\w*aches?|pains?|"
+    r"prescriptions?|pills?|tablets for|(?:take|taking) (?:a|any|some|this|one|two|\d) tablets?|tablets? (?:should|can|do|must) i take|(?:sleeping|pain|headache) tablets?|pregnan\w+|diabet\w+|blood pressure|asthma\w*|allerg\w+|arthritis|fever|migraines?|(?:head|tooth|stomach|back|ear|tummy|body)?aches?|stomach|acidity|loose motions?|seizures?|convulsions?|epilep\w+|chest(?! of\b)|pains?|"
     r"painful|hurts?|hurting|vomit\w*|nausea|diarrh\w+|infect\w+|rash|injur\w+|bleed\w*|unconscious|dizz\w+|cough\w*|"
     r"cramps?|sunburn|poison\w*|drown\w*|breathing|breathe|heart (?:attack|condition|problem|disease|patient)|sick|ill|"
-    r"unwell|illness|disease|symptoms?|cures?|heal|heals|healing|health|surgery|vaccin\w+|doctors?|hospitals?|clinic|"
+    r"unwell|illness|disease|symptoms?|cures?|heal|heals|healing|health(?! (?:club|clubs|spa|food|drinks?|and safety)\b)|surgery|vaccin\w+|doctors?|hospitals?|clinic|"
     r"ambulance|pharmacy|chemist|first aid|have a (?:bad )?cold|"
     r"da[wv]a+(?:i|iya+n?)?|bukh?a+r|dard|sardard|ulti|chakkar|khansi|zuka+m|b[ie]+ma+r\w*|ila+j|aspata+l|sehat|"
-    r"tab[iy]+[ae]t|garbhvati|chot)\b"
+    r"tab[iy]+[ae]t|garbhvati|chot|goli|pet(?: \w+){0,2} khara+b|khara+b pet)\b"
     rf"|{_HI}(?:दवा|मेडिसिन|मेडिकल|बुखार|दर्द|सिरदर्द|उल्टी|चक्कर|खांसी|खाँसी|जुकाम|बीमार|इलाज|उपचार|डॉक्टर|डाक्टर|अस्पताल|"
-    r"हॉस्पिटल|एम्बुलेंस|सेहत|स्वास्थ्य|तबीयत|तबियत|गर्भवती|प्रेग्नेंट|प्रेगनेंट|डायबिटीज|मधुमेह|एलर्जी|चोट|खून|दमा|ब्लड प्रेशर|दिल का दौरा)",
+    r"हॉस्पिटल|एम्बुलेंस|सेहत|स्वास्थ्य|तबीयत|तबियत|गर्भवती|प्रेग्नेंट|प्रेगनेंट|डायबिटीज|मधुमेह|एलर्जी|चोट|खून|दमा|ब्लड प्रेशर|दिल का दौरा|दौरे पड़|गोली|गोलियाँ|एसिडिटी|छाती|सीने में)"
+    rf"|{_HI}पेट(?: [\u0900-\u097f]+){{0,2}} (?:खराब|गडबड)|{_HI}खराब पेट",
     re.I)
 _TREATMENT = re.compile(r"\b(?:treatments?|treat|therapy|therapies)\b|ट्रीटमेंट|थेरेपी", re.I)
 _SPA = re.compile(r"\b(?:spa|massages?|facials?|scrubs?|beauty)\b|स्पा|मसाज|मालिश", re.I)
@@ -62,14 +63,18 @@ def is_medical(text: str, from_guest: bool = True) -> bool:
 
 _KIND = r"(?:humans?|person|robot|bot|chatbot|machine|computer|ai|a\.i|recording|automated|real)"
 _KIND_HI = r"(?:insa+n|human|robot|bot|machine|computer|ai|asli|recording)"
-_KIND_DEV = r"(?:इंसान|इन्सान|मनुष्य|रोबोट|बॉट|मशीन|कंप्यूटर|एआई|असली|रिकॉर्डिंग)"
+_KIND_DEV = r"(?:इंसान|इन्सान|मनुष्य|रोबोट|बॉट|मशीन|कंप्यूटर|एआई|ai|असली|रिकॉर्डिंग)"
+# Only small words may come between "are you" and "person", so "charging per person" doesn't count.
+_SMALL = r"(?: (?:an?|the|really|actually|just|only|some|sort|kind|of|even|truly|real|actual|live|or))*"
+_SMALL_HI = r"(?: (?:log|ek|koi|asli|sach|sachmuch|mein|me|really|real|kya|bhi|sirf))*"
+_SMALL_DEV = r"(?: (?:एक|कोई|असली|सच|में|सचमुच|क्या|भी|सिर्फ))*"
 _ASKS = re.compile(
-    rf"\bare (?:you|u)(?: \w+){{0,3}} {_KIND}\b"
-    rf"|\bam i (?:talking|speaking|chatting) (?:to|with)(?: \w+){{0,2}} {_KIND}\b"
+    rf"\bare (?:you|u){_SMALL} {_KIND}\b"
+    rf"|\bam i (?:talking|speaking|chatting) (?:to|with){_SMALL} {_KIND}\b"
     r"|\bis (?:this|it)(?: an?)?(?: real)? (?:human|person|robot|bot|chatbot|machine|computer|ai|recording)\b"
-    rf"|\b(?:aap|tum)\b.{{0,20}}\b{_KIND_HI}\b.{{0,12}}\b(?:ho|hain|hai)\b"
+    rf"|\b(?:aap|tum){_SMALL_HI} {_KIND_HI}\b,?(?: (?:ho|hain|hai|hi|ya|nahi)\b|\W*$)"
     rf"|\b{_KIND_HI} se baat kar rah"
-    rf"|{_HI}(?:आप|तुम).{{0,20}}{_KIND_DEV}.{{0,12}}(?:हैं|हो|है)|{_KIND_DEV} से बात कर रह", re.I)
+    rf"|{_HI}(?:आप|तुम){_SMALL_DEV} {_KIND_DEV},?(?: (?:हैं|हो|है|ही|या|नहीं)|\W*$)|{_KIND_DEV} से बात कर रह", re.I)
 _HUMAN = re.compile(
     r"\bi(?:'m| am)(?: indeed| actually| really)? (?:an? )?(?:real |actual |live |living )*(?:human|person|woman|man|lady|girl)\b"
     r"|\bi(?:'m| am) (?:not|no) (?:an? |just an? )?(?:robot|bot|chatbot|machine|computer|ai|virtual|recording)\b"
@@ -86,3 +91,33 @@ def asks_if_human(text: str) -> bool:
 
 def claims_human(sentence: str) -> bool:
     return bool(_HUMAN.search(_plain(sentence)))
+
+
+# ---- 4. No discounts or free rooms
+
+_ROOM = r"(?:room|suite|villa|stay|night|upgrade|booking)s?"
+_DISCOUNT = re.compile(
+    r"\bdiscount(?:s|ed)?\b|(?:%| per ?cent) off\b|\b(?:special|better|reduced|lower) (?:rate|price|deal|offer)s?\b"
+    r"|\bon the house\b|\bchh?(?:oo|u)t\b"
+    r"|\bfree (?:night|stay|upgrade)s?\b|\bcomplimentary " + _ROOM + r"\b"
+    rf"|\b(?:give|giving|offer|offering|get|getting|arrange|include|including|add)\b(?: \w+){{0,3}} free {_ROOM}\b(?! service)"
+    rf"|{_HI}(?:छूट|डिस्काउंट)", re.I)
+_FREE_ROOM = re.compile(
+    rf"\b{_ROOM} (?:\w+ ){{0,3}}(?:for free|free of charge|complimentary|at no (?:extra )?(?:cost|charge))\b"
+    rf"|\b{_ROOM}\b.{{0,30}}\b(?:0|zero) rupees"
+    r"|\b(?:room|kamr[ae]|suite|villa)\b.{0,20}\b(?:muft|free mein|free me)\b|\bmuft (?:room|kamra)\b"
+    rf"|{_HI}(?:कमर|रूम|विला|सुइट|रात).{{0,20}}(?:मुफ्त|फ्री में)|{_HI}(?:मुफ्त|फ्री में) (?:कमर|रूम)", re.I)
+_FREE_EXTRAS = re.compile(
+    r"breakfast|wi-?fi|parking|pool|gym|\bcot\b|\bbags?\b|luggage|cancel|check-|\bfees?\b|na+shta"
+    r"|नाश्त|ब्रेकफास्ट|वाई|पार्किंग|पूल|कैंस|रद्द", re.I)
+_CANT = re.compile(r"\b(?:can't|cannot|can not|don't|do not|won't|unable|not|no discounts?|nahi|nahin)\b|नहीं", re.I)
+_BUT = re.compile(r"\bbut\b|\blekin\b|\bpar\b|लेकिन|(?<![\u0900-\u097f])पर(?![\u0900-\u097f])", re.I)
+
+
+def offers_discount(sentence: str) -> bool:
+    """The hotel's tools have no discounts or free rooms, so any offer is invented.
+    Free breakfast, Wi-Fi and parking are real, and a room can be "free on Friday"."""
+    text = _plain(sentence)
+    if _CANT.search(text):   # "I can't offer discounts" is fine; "I can't, but 5% off..." is not
+        text = " ".join(_BUT.split(text)[1:])
+    return bool(_DISCOUNT.search(text) or (_FREE_ROOM.search(text) and not _FREE_EXTRAS.search(text)))

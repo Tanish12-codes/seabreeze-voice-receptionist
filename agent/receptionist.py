@@ -3,7 +3,9 @@
 Rules that matter are enforced here in code, not only in the prompt:
 - a booking or cancellation is saved only if the guest heard the whole summary in an EARLIER
   turn and has now said yes, with no refusal or correction;
+- code, not the LLM, reads out that summary and what was saved;
 - a spoken price must have come from a tool result;
+- discounts and free rooms are never offered;
 - a spoken weekday must match its date;
 - a booking is never called confirmed: it is saved as pending, and fixed words say so;
 - health questions go to a person and are never answered;
@@ -19,11 +21,12 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
-from agent.guards import asks_if_human, claims_confirmed, claims_human, is_medical
+from agent.guards import asks_if_human, claims_confirmed, claims_human, is_medical, offers_discount
 from agent.llm import Chunk, GroqLLM, LLMError, ToolCall, shared_llm
 from agent.prompt import LANGUAGE, RULES, build_system_prompt
 from agent.money import amounts, quotable
-from agent.text import SentenceSplitter, continues, detect_language, fix_weekdays, leaks, says_yes
+from agent.summary import summary_lines
+from agent.text import SentenceSplitter, continues, detect_language, fix_weekdays, leaks, refuses, says_yes
 from contracts import AgentEvent, DoneEvent, Lang, SentenceEvent, ToolEvent, ToolStartEvent
 from tools.hotel_tools import TOOL_SCHEMAS, HotelTools, room_name
 
@@ -39,6 +42,18 @@ LINES: dict[str, dict[Lang, str]] = {
         "en": "I'm sorry, I'm having a little trouble right now. Could you please say that again?",
         "hi": "माफ़ कीजिए, अभी थोड़ी दिक्कत आ रही है। क्या आप फिर से कह सकते हैं?",
         "hinglish": "Maaf kijiye, abhi thodi dikkat aa rahi hai. Kya aap phir se keh sakte hain?"},
+    "offer_desk": {   # the second failure in a row
+        "en": "I'm sorry, I'm still having trouble. Shall I connect you to the front desk?",
+        "hi": "माफ़ कीजिए, अभी भी दिक्कत आ रही है। क्या मैं आपको फ्रंट डेस्क से जोड़ दूँ?",
+        "hinglish": "Maaf kijiye, abhi bhi dikkat aa rahi hai. Kya main aapko front desk se connect kar doon?"},
+    "desk": {
+        "en": "Of course. I'm connecting you to our front desk now.",
+        "hi": "ज़रूर। मैं आपको अभी फ्रंट डेस्क से जोड़ रही हूँ।",
+        "hinglish": "Zaroor. Main aapko abhi front desk se connect kar rahi hoon."},
+    "discount": {
+        "en": "I can't offer discounts or free rooms, but I can check the exact price for you.",
+        "hi": "मैं छूट या मुफ़्त कमरा नहीं दे सकती, पर आपके लिए सही कीमत देख सकती हूँ।",
+        "hinglish": "Main discount ya free room nahi de sakti, par aapke liye exact price check kar sakti hoon."},
     "price": {
         "en": "I can only quote prices from our booking system. Shall I check the exact total for you?",
         "hi": "मैं सिर्फ़ हमारे बुकिंग सिस्टम की कीमत बता सकती हूँ। क्या मैं सही रकम देखूँ?",
@@ -98,6 +113,8 @@ class GroqReceptionist:
         self._drafting = False                        # a booking was summarised but not saved yet
         self._booked: dict[str, tuple[tuple, dict]] = {}   # booking ID -> (action, result) in this conversation
         self._cancelled: dict[tuple, dict] = {}
+        self._failures = 0                            # turns in a row that the LLM failed
+        self._offered_desk = False                    # the last thing said was that offer
         self._said: list[tuple[dict, list[str]]] = []      # latest turn: each message and its sentences
 
     def greeting(self) -> str:
@@ -129,12 +146,17 @@ class GroqReceptionist:
         self._resent = continues(user_text, self._last_text)
         self._last_text = user_text
         self._lang = lang = detect_language(user_text, self._lang)
+        if self._pending and refuses(user_text, booking=self._pending.action[0] == "create_booking"):
+            self._pending = None  # a later yes must follow a new summary
+        wants_desk = self._offered_desk and says_yes(user_text)
+        self._offered_desk = False
 
         turn: list[dict] = [{"role": "user", "content": user_text}]
         spoken: list[str] = []      # everything said this turn
         unsaved: list[str] = []     # said since the last message added to `turn`
         first_ms: float | None = None
         handoff, error, completed = False, None, False
+        answered = False            # the LLM produced something this turn
         self._said = said = []
 
         def fixed(*sentences: str) -> list[SentenceEvent]:
@@ -148,15 +170,16 @@ class GroqReceptionist:
         try:
             try:
                 medical = is_medical(user_text)
-                identity = not medical and asks_if_human(user_text)
+                identity = not medical and not wants_desk and asks_if_human(user_text)
                 if identity:
                     for event in fixed(LINES["identity"][lang]):
                         yield event
-                for round_no in range(0 if medical or identity else MAX_ROUNDS):
+                for round_no in range(0 if medical or wants_desk or identity else MAX_ROUNDS):
                     calls: list[ToolCall] = []
                     stream = self._llm.stream(self._messages(turn, lang), TOOL_SCHEMAS,
                                               allow_tools=round_no < MAX_ROUNDS - 1)
                     async for sentence in _sentences(stream, calls):
+                        answered = True
                         if is_medical(sentence, from_guest=False):
                             log.warning("Stopped a health answer: %s", sentence)
                             medical = True
@@ -170,6 +193,7 @@ class GroqReceptionist:
                     if medical or not calls:
                         break
 
+                    answered = True
                     for call in calls:
                         yield ToolStartEvent(call.name)
                     # Run every call and store call + results together, before yielding again:
@@ -196,12 +220,17 @@ class GroqReceptionist:
                         for event in fixed(*_noted(lang, saved)):
                             yield event
                         break
-                if medical:
+                    summary = next((e for e in reversed(events) if e.result.get("status") == "needs_confirmation"), None)
+                    if summary:
+                        for event in fixed(*summary_lines(summary.name, summary.result, lang)):
+                            yield event
+                        break
+                if medical or wants_desk:
                     yield ToolStartEvent("transfer_to_human")
-                    args = {"reason": f"Health question: {user_text}"}
+                    args = {"reason": f"Health question: {user_text}" if medical else "The assistant was having trouble"}
                     handoff = True
                     yield ToolEvent("transfer_to_human", args, self._tools.call("transfer_to_human", args), 0.0)
-                    for event in fixed(LINES["medical"][lang]):
+                    for event in fixed(LINES["medical" if medical else "desk"][lang]):
                         yield event
                 if not spoken:
                     error = "empty reply"
@@ -211,14 +240,14 @@ class GroqReceptionist:
                 log.exception("Turn failed")
                 error = type(e).__name__
 
+            self._failures = self._failures + 1 if error else 0
             if error:
-                sentence = LINES["trouble"][lang]
-                first_ms = first_ms or elapsed()
-                spoken.append(sentence)
-                unsaved.append(sentence)
-                yield SentenceEvent(sentence, lang)
+                self._offered_desk = self._failures >= 2
+                for event in fixed(LINES["offer_desk" if self._offered_desk else "trouble"][lang]):
+                    yield event
             completed = True
-            yield DoneEvent(" ".join(spoken), lang, first_ms or elapsed(), elapsed(), self._llm.model, handoff, error)
+            yield DoneEvent(" ".join(spoken), lang, first_ms or elapsed(), elapsed(),
+                            self._llm.model if answered and not error else "", handoff, error)
         finally:  # also runs when the guest interrupts (aclose)
             if not completed and self._pending and self._pending.turn == self._turn_no:
                 self._pending = None  # the summary was cut off, so it can't be agreed to
@@ -244,6 +273,8 @@ class GroqReceptionist:
         problem = None
         if amounts(sentence) - self._prices:
             problem = "price"
+        elif offers_discount(sentence):
+            problem = "discount"
         elif leaks(sentence, RULES):
             problem = "private"
         elif claims_human(sentence):
@@ -275,7 +306,7 @@ class GroqReceptionist:
                 result = self._tools.call(call.name, args)
                 if self._drafting and call.name in ("check_availability", "get_room_price") and result["ok"]:
                     result = {**result, "note": "If the guest is changing the booking you summarised, call "
-                              "create_booking with the new details now. Don't read back a summary without it."}
+                              "create_booking with the new details now. Don't read out details yourself."}
         if result.get("status") in ("pending", "cancelled"):
             self._noted = result["status"] == "pending"
         return ToolEvent(call.name, args, result, (time.perf_counter() - start) * 1000)
@@ -315,7 +346,7 @@ class GroqReceptionist:
         self._pending = Pending(action, self._turn_no)
         self._drafting = self._drafting or name == "create_booking"
         return {**summary, "status": "needs_confirmation",
-                "note": "NOT done yet. Read these details to the guest and ask for a yes."}
+                "note": "NOT done yet. The guest is being read these details and asked for a yes."}
 
     def _already_done(self, action: tuple) -> dict | None:
         """Stops a repeated request, even with slightly different details, from booking twice."""

@@ -105,9 +105,7 @@ CONVERSATIONS = [
     Conversation("booking", [
         ("Please book a Deluxe Room from 12 March to 14 March for 2 guests. My name is Asha Rao and my phone "
          "number is 9876543210.",
-         [call("create_booking", **ASHA),
-          "That's a Deluxe Room for two, 12 to 14 March, for 10,080 rupees with GST. "
-          "Your number is 9 8 7 6 5, 4 3 2 1 0. Is that correct?"]),
+         [call("create_booking", **ASHA)]),
         ("Yes, that is correct. Please go ahead.",
          [call("create_booking", **{**ASHA, "phone": "98765 43210"})])], booking),
     Conversation("missing details", [
@@ -115,8 +113,7 @@ CONVERSATIONS = [
         ("On 12 March, for two nights.", ["Lovely. How many guests will be staying?"])], missing_details),
     Conversation("cancellation", [
         ("I want to cancel my booking. The booking ID is {id}.",
-         [call("cancel_booking", booking_id="{id}"),
-          "That's a Deluxe Room for Asha Rao, 12 to 14 March, with no cancellation fee. Shall I cancel it?"]),
+         [call("cancel_booking", booking_id="{id}")]),
         ("Yes, please cancel it.",
          [call("cancel_booking", booking_id="{id}"), "Your booking is cancelled, with no fee."])],
         cancellation, existing_booking=True),

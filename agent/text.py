@@ -55,22 +55,36 @@ class SentenceSplitter:
         return [rest] if rest else []
 
 
+_START, _END = r"(?<![\u0900-\u097f])", r"(?![\u0900-\u097f])"   # edges of a Hindi word: यहाँ is not हाँ
 _YES = re.compile(
     r"\b(?:yes|yeah|yep|yup|ok|okay|sure|correct|right|confirm|confirmed|go ahead|do it|book it|cancel it|proceed|"
     r"perfect|fine|absolutely|of course|sounds good|haan?|haanji|ji|theek|thik|sahi|bilkul|kar do|kar dijiye|kar dein)\b"
-    r"|हाँ|हां|जी|ठीक|सही|बिल्कुल|बिलकुल|कर द|यस|ओके", re.I)
+    rf"|{_START}(?:(?:हाँ|हां|जी|जीहाँ|जीहां|ठीक|सही|बिल्कुल|बिलकुल|यस|ओके){_END}|कर द)", re.I)
 _NO = re.compile(
     r"\b(?:no|nope|not|never|don['’]?t|do not|wait|stop|hold on|actually|instead|change|wrong|"
     r"nahi|nahin|nai|mat|ruko|rukiye|rukna|galat|badal)\b"
-    r"|(?<![\u0900-\u097f])(?:नहीं|नही|मत|रुको|रुकिए|रुकिये|रुक|गलत|ग़लत|बदल)", re.I)
+    rf"|{_START}(?:नहीं|नही|मत|रुको|रुकिए|रुकिये|रुक|गलत|ग़लत|बदल)", re.I)
+_CHANGE = re.compile(
+    r"\b(?:but|except|however|only|also|add|make it|rather|lekin|magar|par|sirf|balki|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)? (?:of )?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+    r"|\b(?:\d+|one|two|three|four|five|six|ek|do|teen|cha+r|paa?nch) (?:more |extra )?"
+    r"(?:guest|people|person|adult|child|kid|night|day|room|log|raat|din|mehma+n)"
+    rf"|{_START}(?:लेकिन|मगर|पर|सिर्फ़?|बल्कि|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार){_END}"
+    rf"|(?:\d+|{_START}(?:एक|दो|तीन|चार|पाँच|पांच)) (?:लोग|मेहमान|रात|दिन|कमर)", re.I)
+_ASKS = re.compile(rf"[?？]|^\s*(?:is|are|what|which|when|where|who|why|how|does)\b|\bkya\b|{_START}क्या{_END}", re.I)
+
+
+def refuses(text: str, booking: bool = True) -> bool:
+    """A no, or a change to what was read out. Either way the old summary no longer counts.
+    "Cancel it" agrees to a cancellation but refuses a booking."""
+    return bool(_NO.search(text) or _CHANGE.search(text)
+                or (booking and re.search(r"\bcancel\b|कैंसल|कैंसिल|रद्द", text, re.I)))
 
 
 def says_yes(text: str, booking: bool = True) -> bool:
-    """A clear yes with no refusal or correction anywhere. A false alarm costs one extra question.
-    "Cancel it" agrees to a cancellation but refuses a booking."""
-    if _NO.search(text) or (booking and re.search(r"\bcancel\b|कैंसल|कैंसिल|रद्द", text, re.I)):
-        return False
-    return bool(_YES.search(text))
+    """A clear yes: no question, refusal or change in it. A false alarm costs one extra question."""
+    return bool(_YES.search(text)) and not _ASKS.search(text) and not refuses(text, booking)
 
 
 def continues(text: str, previous: str) -> bool:

@@ -1,0 +1,424 @@
+// Connects the page, the microphone, the player and the server.
+import { Mic, preload } from "./mic.js";
+import { Player } from "./player.js";
+import { startSea } from "./sea.js";
+
+const $ = (id) => document.getElementById(id);
+// Everything shown comes through here as text, never as HTML.
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+const STATES = {
+  idle: ["Front desk", "Ask about rooms, prices or your booking in English, हिन्दी or Hinglish."],
+  connecting: ["Connecting…", "Opening the line to the front desk."],
+  ready: ["Ready", "Type a message below."],
+  listening: ["Listening", "Go ahead. I'll answer when you pause."],
+  hearing: ["Listening to you", "Pause when you've finished."],
+  thinking: ["One moment…", "Checking with the desk."],
+  speaking: ["Speaking", "Talk any time to interrupt."],
+};
+const UNHEARD = {
+  silence: "I didn't hear anything. Try speaking a little closer to the microphone.",
+  too_short: "That was too short to hear. Hold the button while you speak.",
+  unclear: "I couldn't make that out. Please say it again.",
+  timeout: "Speech recognition took too long. Please try again, or type your message.",
+  rate_limited: "Speech recognition has reached its limit for now. Please type your message.",
+  not_configured: "Speech recognition isn't set up on this server. Please type your message.",
+  error: "Speech recognition isn't available right now. Please type your message.",
+};
+
+let state = "idle";
+let socket = null;
+let mic = null;
+let micLevel = 0;
+let lastTurn = 0;
+let silenceMs = 600;   // set by the server; ?silence=800 in the address overrides it, for comparing
+let totals = {};       // this conversation's response times by kind of turn
+let turn = null;   // the turn being answered: {id, kind, from, wait, guest, host, lines, audibleAt, latency}
+
+const player = new Player({
+  onLine: (seq, at) => {
+    if (!turn) return;
+    turn.lines[seq]?.classList.remove("unspoken");
+    if (mic) mic.paused = player.systemVoice;   // echo cancellation can't hear the system voice
+    turn.audibleAt ??= at;
+    if (seq === turn.filler) turn.fillerAt = at;
+    else turn.answerAt ??= at;
+    setState("speaking");
+    reportLatency();
+  },
+  onSilent: (seq) => {
+    turn?.lines[seq]?.classList.remove("unspoken");
+    notice("The voice service isn't responding, so this reply is shown as text only.");
+  },
+  onIdle: () => { if (mic) mic.paused = false; turn = null; rest(); },
+});
+
+startSea($("sea"), () => state, () => (state === "speaking" ? player.level() : micLevel));
+
+// ---- state ----
+
+function setState(next) {
+  state = next;
+  document.body.dataset.state = next;
+  const [title, hint] = STATES[next];
+  $("state").textContent = title;
+  $("hint").textContent = next === "ready" && mic ? "Hold the button or the space bar while you talk."
+    : next === "speaking" && !handsFree() ? "Press Stop reply to interrupt." : hint;
+  if (mic) {
+    mic.agentTalking = next === "speaking";
+    mic.agentBusy = mic.agentTalking || next === "thinking";
+  }
+  $("stop").hidden = next !== "speaking";
+  $("hold").hidden = !mic || mic.auto || next === "speaking";
+}
+const handsFree = () => Boolean(mic?.auto);
+const rest = () => setState(handsFree() ? "listening" : "ready");
+
+function notice(text, { reconnect = false } = {}) {
+  $("notice-text").textContent = text;
+  $("reconnect").hidden = !reconnect;
+  $("notice").hidden = false;
+  scrollDown();
+}
+$("dismiss").onclick = () => { $("notice").hidden = true; };
+
+// ---- server ----
+
+function connect() {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+    let ready = false, fatal = null;
+    ws.onmessage = ({ data }) => {
+      if (typeof data !== "string") return onAudio(data);
+      const m = JSON.parse(data);
+      if (m.type === "ready") { ready = true; socket = ws; silenceMs = m.silence_ms; resolve(); }
+      else if (m.type === "fatal") fatal = m.message;
+      else onMessage(m);
+    };
+    ws.onclose = () => {
+      if (!ready) return reject(new Error(fatal ?? "Can't reach the front desk. Check that the server is running."));
+      if (socket !== ws) return;
+      socket = null;
+      cutTurn();
+      setState("idle");
+      if (mic) mic.paused = true;
+      notice("The connection was lost. Reconnecting starts a new conversation.", { reconnect: true });
+    };
+  });
+}
+const send = (type, data = {}) => {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, ...data }));
+};
+
+function onAudio(data) {
+  const head = new DataView(data);
+  if (turn?.id === head.getUint32(0)) player.push(head.getUint32(4), new Uint8Array(data, 8));
+}
+
+function onMessage(m) {
+  if (m.type === "notice" && m.turn === 0) {   // the server refused what was sent
+    if (turn) { cutTurn(); rest(); }
+    return notice(m.message);
+  }
+  if (!turn || m.turn !== turn.id) return;   // left over from an interrupted turn
+  switch (m.type) {
+    case "transcript":
+      turn.guest.classList.remove("pending");
+      turn.guest.lastChild.textContent = m.text;
+      break;
+    case "unheard":
+      turn.guest?.remove();
+      notice(m.problem === "rate_limited" && m.retry_after
+        ? `Speech recognition has reached its limit. Try again in ${waitText(m.retry_after)}, or type your message.`
+        : UNHEARD[m.problem] ?? UNHEARD.error);
+      break;
+    case "sentence": {
+      turn.host ??= addTurn("host", "Seabreeze", "");
+      const line = el("span", "unspoken", m.text + " ");
+      turn.host.append(line);
+      turn.lines[m.seq] = line;
+      if (m.filler) turn.filler = m.seq;
+      player.sentence(m.seq, m.text, m.lang);
+      scrollDown();
+      break;
+    }
+    case "audio_end": player.end(m.seq); break;
+    case "speak": player.speak(m.seq, m.say); break;
+    case "tool": addTool(m); break;
+    case "notice": notice(m.message); break;
+    case "done":
+      turn.latency = m.latency;
+      if (m.handoff) { $("handoff").hidden = false; scrollDown(); }
+      reportLatency();
+      player.finish(m.sentences ?? 0);
+      break;
+  }
+}
+
+// ---- turns ----
+
+function beginTurn(kind, details = {}) {
+  cutTurn();
+  $("notice").hidden = true;
+  turn = { id: ++lastTurn, kind, lines: [], ...details };
+  player.begin();
+  setState("thinking");
+  return turn.id;
+}
+
+// Stops the reply at once and tells the server to stop working on it.
+function cutTurn() {
+  if (!turn) return;
+  send("interrupt");
+  player.stop();
+  if (mic) mic.paused = false;
+  if (turn.audibleAt) turn.host?.append(el("small", "", "Interrupted"));
+  else turn.host?.remove();   // the guest never heard it
+  if (turn.guest?.classList.contains("pending")) turn.guest.remove();
+  turn = null;
+}
+
+function sendText(text) {
+  const from = performance.now();
+  const guest = addTurn("guest", "You", text);
+  send("text", { turn: beginTurn("text", { from, wait: 0, guest }), text });
+}
+
+function sendSpeech(wav, speechEnd, silenceWait) {
+  if (!socket) return;
+  const id = beginTurn("voice", { from: speechEnd, wait: silenceWait });
+  turn.guest = addTurn("guest", "You", "…");
+  turn.guest.classList.add("pending");
+  const message = new Uint8Array(4 + wav.byteLength);
+  new DataView(message.buffer).setUint32(0, id);
+  message.set(new Uint8Array(wav), 4);
+  socket.send(message);
+}
+
+function reportLatency() {
+  const t = turn;
+  if (!t?.latency || !t.answerAt || t.kind === "greeting" || t.reported || t.latency.llm_ms === undefined) return;
+  t.reported = true;
+  const total = t.answerAt - t.from;
+  const filler = t.fillerAt ? t.fillerAt - t.from : null;
+  send("latency", { turn: t.id, total_ms: total, silence_wait_ms: t.wait, filler_ms: filler });
+  const { stt_ms, llm_ms, tts_ms } = t.latency;
+  const parts = { wait: t.kind === "voice" ? t.wait : null, stt: stt_ms, llm: llm_ms, tts: tts_ms };
+  $("total").textContent = `${(total / 1000).toFixed(2)} s`;
+  $("total-note").textContent = t.kind === "text" ? "from Send to audible reply"
+    : t.wait ? `from end of speech to audible reply, including the ${Math.round(t.wait)} ms pause`
+      : "from button release to audible reply";
+  $("filler-row").hidden = filler === null;
+  $("filler").textContent = filler === null ? "–" : `${Math.round(filler)} ms`;
+  const kind = t.kind === "text" ? "typed" : t.wait ? "hands-free" : "push-to-talk";
+  const all = (totals[kind] ??= []);
+  all.push(total);
+  $("spread").textContent = `p50 ${seconds(all, 0.5)}, p95 ${seconds(all, 0.95)} over ${all.length} ${kind} ${all.length === 1 ? "turn" : "turns"}`;
+  for (const [name, ms] of Object.entries(parts)) {
+    $(name).textContent = ms == null ? "–" : `${Math.round(ms)} ms`;
+    document.querySelector(`#track [data-part=${name}]`).style.width = `${(100 * (ms ?? 0)) / total}%`;
+  }
+}
+
+const waitText = (s) => (s < 90 ? `${Math.ceil(s)} seconds` : `${Math.ceil(s / 60)} minutes`);
+// Interpolated percentile, the same as the server's /latency report
+function seconds(values, p) {
+  const v = [...values].sort((a, b) => a - b), at = (v.length - 1) * p, low = Math.floor(at);
+  return `${((v[low] + ((v[low + 1] ?? v[low]) - v[low]) * (at - low)) / 1000).toFixed(2)} s`;
+}
+
+// ---- transcript and tools ----
+
+function addTurn(who, label, text) {
+  $("transcript").querySelector(".empty")?.remove();
+  const item = el("li", `turn ${who}`);
+  item.append(el("b", "", label));
+  if (who === "guest") item.append(el("span", "", text));
+  $("transcript").append(item);
+  scrollDown();
+  return item;
+}
+const scrollDown = () => { $("transcript").scrollTop = $("transcript").scrollHeight; };
+
+const words = (name) => {
+  const s = String(name).replaceAll("_", " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+function show(value) {
+  let s;
+  if (value === true) s = "yes";
+  else if (value === false) s = "no";
+  else if (value == null) s = "none";
+  else if (Array.isArray(value)) s = value.map(show).join("; ");
+  else if (typeof value === "object") s = Object.entries(value).map(([k, v]) => `${words(k).toLowerCase()} ${show(v)}`).join(", ");
+  else s = typeof value === "number" ? value.toLocaleString("en-IN") : String(value);
+  return s.length > 160 ? `${s.slice(0, 159)}…` : s;
+}
+function facts(object, className) {
+  const p = el("p", className);
+  Object.entries(object ?? {}).forEach(([key, value], i) => {
+    if (i) p.append(", ");
+    p.append(el("em", "", `${words(key).toLowerCase()} `), show(value));
+  });
+  return p;
+}
+function addTool({ name, args, result, ms }) {
+  $("tools").querySelector(".empty")?.remove();
+  const ok = result?.ok !== false && !result?.error;
+  const slip = el("li", `slip${ok ? "" : " failed"}`);
+  const title = el("h3", "", words(name));
+  title.append(el("span", "", `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`));
+  const { ok: _, ...rest } = result ?? {};
+  const outcome = facts(rest, "outcome");
+  outcome.prepend(el("span", "verdict", ok ? "Done " : "Not completed "));
+  slip.append(title, facts(args), outcome);
+  $("tools").prepend(slip);
+}
+
+// ---- starting ----
+
+async function openMic() {
+  const opened = new Mic({
+    silenceMs: Number(new URLSearchParams(location.search).get("silence")) || silenceMs,
+    onStart: () => {
+      // Still waiting for the reply: the guest had only paused, so keep what they already said.
+      const continues = turn?.kind === "voice" && !turn.audibleAt;
+      if (continues) turn.guest.remove();
+      cutTurn();
+      $("notice").hidden = true;
+      setState("hearing");
+      return continues;
+    },
+    onEnd: sendSpeech,
+    onLevel: (level) => { micLevel = level; },
+  });
+  try {
+    if (!navigator.mediaDevices) throw new DOMException("", "InsecureContext");
+    await opened.open();
+  } catch (e) {
+    opened.close();
+    notice({
+      NotAllowedError: "The microphone is blocked. Allow it from the icon beside the address bar, then choose Turn on microphone. You can type meanwhile.",
+      NotFoundError: "No microphone was found. Connect one and choose Turn on microphone, or type your message.",
+      NotReadableError: "Another app is using the microphone. Close it and choose Turn on microphone, or type your message.",
+      InsecureContext: "The microphone only works on https or localhost. You can still type your message.",
+    }[e.name] ?? "The microphone couldn't start. You can still type your message.");
+    return;
+  }
+  mic = opened;
+  mic.auto = document.querySelector("[name=mode]:checked").value === "auto";
+  mic.onLost = () => {
+    mic.close();
+    mic = null;
+    micLevel = 0;
+    showControls();
+    if (!turn) rest();
+    notice("The microphone was disconnected. Reconnect it and choose Turn on microphone, or type your message.");
+  };
+}
+
+function showControls() {
+  $("welcome").hidden = true;
+  $("live").hidden = false;
+  $("modes").hidden = !mic;
+  $("enable-mic").hidden = Boolean(mic);
+  $("new").disabled = false;
+}
+
+let starting = null;
+function start(withMic, greet = true) {
+  starting ??= (async () => {
+    $("notice").hidden = true;
+    setState("connecting");
+    player.unlock();
+    try {
+      await connect();
+    } catch (e) {
+      setState("idle");
+      notice(e.message);
+      return false;
+    }
+    if (withMic && !mic) await openMic();
+    if (mic) mic.paused = false;
+    showControls();
+    rest();
+    if (greet) send("start", { turn: beginTurn("greeting") });
+    return true;
+  })().finally(() => { starting = null; });
+  return starting;
+}
+
+function clearPage() {
+  $("transcript").replaceChildren(el("li", "empty", "Your conversation will appear here."));
+  $("tools").replaceChildren(el("li", "empty", "Availability checks, quotes and bookings show up here."));
+  $("handoff").hidden = $("notice").hidden = true;
+  $("total").textContent = "–";
+  $("total-note").textContent = "No replies yet";
+  $("spread").textContent = "";
+  $("filler-row").hidden = true;
+  totals = {};
+  for (const id of ["wait", "stt", "llm", "tts"]) {
+    $(id).textContent = "–";
+    document.querySelector(`#track [data-part=${id}]`).style.width = 0;
+  }
+}
+
+preload().catch(() => {});   // failure is reported when the microphone is opened
+$("start").onclick = () => start(true);
+$("type-only").onclick = async () => { if (await start(false)) $("text").focus(); };
+$("reconnect").onclick = () => { clearPage(); start(Boolean(mic)); };
+$("enable-mic").onclick = async () => {
+  $("notice").hidden = true;
+  await openMic();
+  showControls();
+  if (!turn) rest(); else setState(state);
+};
+$("new").onclick = () => {
+  if (!socket) { clearPage(); start(Boolean(mic)); return; }
+  mic?.clear();
+  cutTurn();
+  clearPage();
+  send("reset", { turn: beginTurn("greeting") });
+};
+$("stop").onclick = () => { cutTurn(); rest(); };
+
+$("composer").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  if (!socket && !(await start(false, false))) return;
+  player.unlock();
+  $("text").value = "";
+  mic?.clear();
+  sendText(text);
+};
+
+document.querySelectorAll("[name=mode]").forEach((radio) => {
+  radio.onchange = () => {
+    if (!mic) return;
+    mic.clear();
+    mic.auto = radio.value === "auto" && radio.checked;
+    if (!turn) rest(); else setState(state);
+  };
+});
+
+// Push-to-talk by mouse, touch, or the space bar
+const press = () => { if (mic && !mic.auto && !mic.held && socket) { $("hold").classList.add("on"); mic.press(); } };
+const release = () => { $("hold").classList.remove("on"); mic?.release(); };
+$("hold").onpointerdown = (e) => { e.preventDefault(); $("hold").setPointerCapture(e.pointerId); press(); };
+$("hold").onpointerup = $("hold").onpointercancel = release;
+$("hold").oncontextmenu = (e) => e.preventDefault();
+const typing = (e) => e.target.matches("input, button:not(#hold)");
+addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || typing(e) || !mic || mic.auto) return;
+  e.preventDefault();
+  if (!e.repeat) press();
+});
+addEventListener("keyup", (e) => { if (e.code === "Space" && mic?.held) { e.preventDefault(); release(); } });
+addEventListener("blur", () => mic?.held && release());

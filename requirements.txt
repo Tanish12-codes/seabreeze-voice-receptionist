@@ -1,0 +1,16 @@
+# Lane A: brain
+groq
+python-dotenv
+tzdata
+sentence-transformers
+faiss-cpu
+rank-bm25
+numpy
+# Lane B: voice + UI
+fastapi
+uvicorn[standard]
+edge-tts
+# Tests
+pytest
+pytest-asyncio
+httpx

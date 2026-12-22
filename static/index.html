@@ -1,1 +1,85 @@
-<!doctype html><title>Seabreeze</title>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Seabreeze Resort, Goa: front desk</title>
+  <meta name="description" content="Talk to the Seabreeze Resort front desk in English, Hindi or Hinglish.">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/main.js"></script>
+</head>
+<body data-state="idle">
+  <main>
+    <section class="shore" aria-label="Voice controls">
+      <canvas id="sea" aria-hidden="true"></canvas>
+      <header>
+        <h1>Seabreeze</h1>
+        <p>Resort, Goa</p>
+      </header>
+      <div class="status">
+        <p id="state" role="status">Front desk</p>
+        <p id="hint">Ask about rooms, prices or your booking in English, हिन्दी or Hinglish.</p>
+      </div>
+      <div class="controls">
+        <div id="welcome">
+          <button id="start" class="primary">Start talking</button>
+          <button id="type-only" class="quiet">Type instead</button>
+        </div>
+        <div id="live" hidden>
+          <button id="hold" class="primary" hidden>Hold to talk</button>
+          <button id="stop" class="primary" hidden>Stop reply</button>
+          <fieldset id="modes">
+            <legend class="sr">Microphone mode</legend>
+            <label><input type="radio" name="mode" value="auto" checked><span>Hands-free</span></label>
+            <label><input type="radio" name="mode" value="hold"><span>Push to talk</span></label>
+          </fieldset>
+          <button id="enable-mic" class="quiet" hidden>Turn on microphone</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="talk" aria-label="Conversation">
+      <div class="bar">
+        <h2>Conversation</h2>
+        <button id="new" class="quiet" disabled>New conversation</button>
+      </div>
+      <div id="handoff" class="banner handoff" role="alert" hidden>
+        <strong>Passing you to the front desk team</strong>
+        <span>A person has been asked to take over this conversation.</span>
+      </div>
+      <div id="notice" class="banner notice" role="alert" hidden>
+        <span id="notice-text"></span>
+        <button id="reconnect" class="quiet" hidden>Reconnect</button>
+        <button id="dismiss" class="quiet">Dismiss</button>
+      </div>
+      <ol id="transcript" role="log" aria-label="Transcript" tabindex="0">
+        <li class="empty">Your conversation will appear here.</li>
+      </ol>
+      <form id="composer" autocomplete="off">
+        <label class="sr" for="text">Message</label>
+        <input id="text" maxlength="1000" placeholder="Or type here: Is a sea-view suite free?">
+        <button class="primary">Send</button>
+      </form>
+    </section>
+
+    <aside aria-label="Behind the desk">
+      <section class="timing">
+        <h2>Response time</h2>
+        <p class="total"><output id="total">–</output> <span id="total-note">No replies yet</span></p>
+        <div id="track" aria-hidden="true"><i data-part="wait"></i><i data-part="stt"></i><i data-part="llm"></i><i data-part="tts"></i></div>
+        <dl>
+          <div data-part="wait"><dt>End-of-speech pause</dt><dd id="wait">–</dd></div>
+          <div data-part="stt"><dt>Speech to text</dt><dd id="stt">–</dd></div>
+          <div data-part="llm"><dt>Thinking and tools</dt><dd id="llm">–</dd></div>
+          <div data-part="tts"><dt>Text to speech</dt><dd id="tts">–</dd></div>
+        </dl>
+      </section>
+      <section class="desk">
+        <h2>Desk activity</h2>
+        <ol id="tools"><li class="empty">Availability checks, quotes and bookings show up here.</li></ol>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

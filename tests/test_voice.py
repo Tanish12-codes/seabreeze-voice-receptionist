@@ -79,7 +79,7 @@ async def test_bad_clips_never_reach_the_service(clip, problem):
 @pytest.mark.parametrize("result", [
     heard("Thanks for watching!"), heard(""), heard("."), heard("no no no no no no no no no no"),
     heard("Thank you.", no_speech=0.5), heard("Some words", no_speech=0.9, logprob=-1.2),
-    heard("Sea-View Suite, check-in, check-out"), heard("ご視聴ありがとう", "Japanese"),
+    heard("Sea-View Suite, Family Villa, check-in, check-out"), heard("ご視聴ありがとう", "Japanese"),
 ])
 async def test_invented_text_is_rejected(result):
     assert (await stt.transcribe(wav(), FakeGroq(result))).problem == "unclear"

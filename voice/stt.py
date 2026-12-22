@@ -22,7 +22,7 @@ TIMEOUT_S = 8.0
 MIN_CLIP_MS = 300     # shorter clips are clicks and coughs
 MIN_VOICED_MS = 120   # time above the loudness floor
 VOICED_RMS = 0.006    # about -44 dBFS
-PROMPT = "Seabreeze Resort, Goa. Sea-View Suite, check-in, check-out, booking, kamra chahiye."
+PROMPT = "Seabreeze Resort, Goa. Deluxe Room, Sea-View Suite, Family Villa, check-in, check-out, booking ID, kamra chahiye."
 
 # Whisper often labels spoken Hindi as one of these. The desk only speaks English and Hindi.
 HINDI_LIKE = {"urdu", "ur", "punjabi", "pa", "sindhi", "sd", "marathi", "mr", "nepali", "ne",
@@ -77,7 +77,7 @@ def looks_invented(text: str, segments: list[dict[str, Any]], voiced_ms: float) 
     if not plain or any(p in plain for p in INVENTED):
         return True
     words = plain.split()
-    if len(words) >= 4 and plain in _plain(PROMPT):
+    if len(words) >= 5 and plain in _plain(PROMPT):
         return True  # it repeated our own hint
     if len(words) >= 8 and len(set(words)) <= len(words) // 4:
         return True  # stuck in a loop

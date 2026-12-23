@@ -61,6 +61,10 @@ class ReceptionistAgent(Protocol):
         """The latest reply was cut off after these sentences. Call it once the stream is closed;
         the agent then remembers only what the guest heard."""
 
+    def set_language(self, language: Lang | None) -> None:
+        """The language the guest chose, or None to detect it. "en" means every reply is in English.
+        Kept after a reset."""
+
     def reset(self) -> None:
         """Forget the conversation."""
 

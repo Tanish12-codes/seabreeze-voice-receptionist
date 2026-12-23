@@ -21,12 +21,13 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
-from agent.guards import asks_if_human, claims_confirmed, claims_human, is_medical, offers_discount
+from agent.guards import asks_if_human, claims_confirmed, claims_human, claims_saved, is_medical, offers_discount
 from agent.llm import Chunk, GroqLLM, LLMError, ToolCall, shared_llm
 from agent.prompt import LANGUAGE, RULES, build_system_prompt
 from agent.money import amounts, quotable
 from agent.summary import summary_lines
-from agent.text import SentenceSplitter, continues, detect_language, fix_weekdays, leaks, refuses, says_yes
+from agent.text import SentenceSplitter, continues, detect_language, drop_guest_count, fix_weekdays, leaks, \
+    refuses, says_yes
 from contracts import AgentEvent, DoneEvent, Lang, SentenceEvent, ToolEvent, ToolStartEvent
 from tools.hotel_tools import TOOL_SCHEMAS, HotelTools, room_name
 
@@ -71,9 +72,9 @@ LINES: dict[str, dict[Lang, str]] = {
         "hi": "आपकी बुकिंग आईडी {id} है।",
         "hinglish": "Aapki booking ID {id} hai."},
     "not_saved": {
-        "en": "I haven't saved a booking request yet. Would you like me to note one for you?",
-        "hi": "मैंने अभी कोई बुकिंग रिक्वेस्ट सेव नहीं की है। क्या मैं आपके लिए नोट करूँ?",
-        "hinglish": "Maine abhi koi booking request save nahi ki hai. Kya main aapke liye note karoon?"},
+        "en": "I haven't saved that booking request yet. Would you like me to note it for you?",
+        "hi": "मैंने अभी वह बुकिंग रिक्वेस्ट सेव नहीं की है। क्या मैं उसे आपके लिए नोट करूँ?",
+        "hinglish": "Maine abhi woh booking request save nahi ki hai. Kya main use aapke liye note karoon?"},
     "medical": {
         "en": "I can't advise on health matters. I'm connecting you to our front desk now.",
         "hi": "सेहत से जुड़ी सलाह मैं नहीं दे सकती। मैं आपको अभी फ्रंट डेस्क से जोड़ रही हूँ।",
@@ -97,6 +98,7 @@ class GroqReceptionist:
     def __init__(self, tools: HotelTools | None = None, llm: Any = None) -> None:
         self._tools = tools or HotelTools()
         self._llm: GroqLLM = llm or shared_llm()
+        self._chosen: Lang | None = None              # the language the guest picked on the page
         if tools is None:  # load the search model now, not during the guest's first question
             threading.Thread(target=self._tools.search_hotel_info, args=("pool",), daemon=True).start()
         self.reset()
@@ -119,6 +121,9 @@ class GroqReceptionist:
 
     def greeting(self) -> str:
         return "Namaste, welcome to Seabreeze Resort, Goa! I'm Maya, the virtual assistant. How may I help you?"
+
+    def set_language(self, language: Lang | None) -> None:
+        self._chosen = language
 
     def heard(self) -> None:
         if self._pending and self._pending.turn == self._turn_no:
@@ -145,8 +150,9 @@ class GroqReceptionist:
         self._turn_no += 1
         self._resent = continues(user_text, self._last_text)
         self._last_text = user_text
-        self._lang = lang = detect_language(user_text, self._lang)
-        if self._pending and refuses(user_text, booking=self._pending.action[0] == "create_booking"):
+        # With English chosen, a misheard word in Hindi letters must not change the reply language.
+        self._lang = lang = "en" if self._chosen == "en" else detect_language(user_text, self._lang)
+        if self._pending and refuses(self._answer(), booking=self._pending.action[0] == "create_booking"):
             self._pending = None  # a later yes must follow a new summary
         wants_desk = self._offered_desk and says_yes(user_text)
         self._offered_desk = False
@@ -189,7 +195,8 @@ class GroqReceptionist:
                             first_ms = first_ms or elapsed()
                             spoken.append(sentence)
                             unsaved.append(sentence)
-                            yield SentenceEvent(sentence, detect_language(sentence, lang))
+                            voice = detect_language(sentence, lang)   # "Namaste" alone doesn't make it Hinglish
+                            yield SentenceEvent(sentence, "en" if self._chosen == "en" and voice != "hi" else voice)
                     if medical or not calls:
                         break
 
@@ -256,6 +263,12 @@ class GroqReceptionist:
                 said.append((turn[-1], unsaved.copy()))
             self._turns = [*self._turns, turn][-MAX_TURNS:]
 
+    def _answer(self) -> str:
+        """The guest's message, without the number of guests if that is what was read out:
+        "yes, three people" agrees to a booking for three."""
+        p = self._pending
+        return drop_guest_count(self._last_text, p.action[2]) if p and p.action[0] == "create_booking" else self._last_text
+
     def _messages(self, turn: list[dict], lang: Lang) -> list[dict]:
         messages = [{"role": "system", "content": build_system_prompt(self._tools.today)}]
         for i, old in enumerate(self._turns):
@@ -271,6 +284,8 @@ class GroqReceptionist:
         (said at most once per turn)."""
         sentence = fix_weekdays(sentence, self._tools.today)
         problem = None
+        drafting = self._pending and self._pending.action[0] == "create_booking"
+        saved = self._noted and not drafting   # an earlier booking doesn't vouch for the one being discussed
         if amounts(sentence) - self._prices:
             problem = "price"
         elif offers_discount(sentence):
@@ -280,7 +295,9 @@ class GroqReceptionist:
         elif claims_human(sentence):
             problem = "identity"
         elif claims_confirmed(sentence):
-            problem = "noted" if self._noted else "not_saved"
+            problem = "noted" if saved else "not_saved"
+        elif claims_saved(sentence) and not saved:
+            problem = "not_saved"
         if not problem:
             return sentence
         log.warning("Blocked a sentence (%s): %s", problem, sentence)
@@ -322,7 +339,7 @@ class GroqReceptionist:
             return done
 
         p = self._pending
-        agreed = not self._resent and says_yes(self._last_text, booking=name == "create_booking")
+        agreed = not self._resent and says_yes(self._answer(), booking=name == "create_booking")
         if p and p.action == action and p.heard and p.turn < self._turn_no and agreed:
             result = self._tools.call(name, args)
             self._pending = None

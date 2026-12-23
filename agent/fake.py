@@ -13,6 +13,9 @@ class FakeAgent:
     def greeting(self) -> str:
         return "Namaste, welcome to Seabreeze Resort, Goa! I'm Maya, the virtual assistant. How may I help you?"
 
+    def set_language(self, language: str | None) -> None:
+        pass
+
     def reset(self) -> None:
         pass
 

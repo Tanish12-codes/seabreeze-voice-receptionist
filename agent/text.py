@@ -85,7 +85,28 @@ _CHANGE = re.compile(
     r"(?:guest|people|person|adult|child|kid|night|day|room|log|raat|din|mehma+n)"
     rf"|{_START}(?:लेकिन|मगर|पर|सिर्फ़?|बल्कि|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार){_END}"
     rf"|(?:\d+|{_START}(?:एक|दो|तीन|चार|पाँच|पांच)) (?:लोग|मेहमान|रात|दिन|कमर)", re.I)
-_ASKS = re.compile(rf"[?？]|^\s*(?:is|are|what|which|when|where|who|why|how|does)\b|\bkya\b|{_START}क्या{_END}", re.I)
+# Speech recognition can leave out the question mark, so "ok how much is it" is recognised by its words.
+_ASKS = re.compile(
+    r"[?？]|^\s*(?:is|are)\b"
+    r"|^\W*(?:(?:ok|okay|yes|yeah|sure|right|fine|and|so|haan|ji)\W+)*"
+    r"(?:what|which|when|where|who|why|how|does|do (?:i|you|we|they)|(?:is|are|can|could|will|would|should) (?:i|you|we|it|they|there|this|that|the))\b"
+    r"|\b(?:kya|kab|kaha+n|kitn[aei]|kaun|kaunsi|kaunsa|kaise|kyun?)\b"
+    rf"|{_START}(?:क्या{_END}|कब{_END}|कहाँ|कहां|कितन|कौन|कैसे|क्यों)", re.I)
+
+
+_COUNTS = {"1": "one|ek|एक", "2": "two|do|दो", "3": "three|teen|तीन", "4": "four|cha+r|चार", "5": "five|paa?nch|पाँच|पांच"}
+_NUMBER = re.compile(rf"\d|\b(?:six|seven|eight|nine|ten|twenty)\b|(?<![\w\u0900-\u097f])(?:{'|'.join(_COUNTS.values())})(?![\w\u0900-\u097f])", re.I)
+
+
+def drop_guest_count(text: str, guests: str) -> str:
+    """Remove "three people" when `guests` is 3. If any other number is left, nothing is removed."""
+    if guests not in _COUNTS:
+        return text
+    # "three people and a baby" or "me and three people" is a different number, so it stays.
+    rest = re.sub(rf"(?<!\band )(?<!\bplus )(?<!\baur )(?<!और )(?<![\w\u0900-\u097f])(?:{guests}|{_COUNTS[guests]}) "
+                  r"(?:people|persons?|guests?|log|logon|mehma+n|लोग|लोगों|मेहमान|मेहमानों)(?![\w\u0900-\u097f])"
+                  r"(?!\W+(?:more|extra|and|plus|with|aur|zyada|और|ज़्यादा)(?![\w\u0900-\u097f]))", " ", text, flags=re.I)
+    return text if _NUMBER.search(rest) else rest
 
 
 def refuses(text: str, booking: bool = True) -> bool:

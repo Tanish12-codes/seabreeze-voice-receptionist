@@ -28,6 +28,24 @@ _CLAIM = re.compile(
     rf"|{_HI}(?:बुक|बुकिंग|रिजर्व|आरक्षित) (?:हो|कर) (?:गया|गयी|गई|चुक|दी(?!जि)|दिया|ली(?!जि)|लिया)", re.I)
 
 
+_SAVED = re.compile(
+    r"\bi(?:'ve| have)(?: now| just| successfully)* (?:saved|placed|submitted|processed|completed|made|noted|recorded) "
+    r"(?:\S+ ){0,2}(?:booking|reservation)\b(?! (?:details?|dates?|id|number)\b)"
+    r"|\b(?:booking|reservation)(?: request)? (?:went|has gone|is) through\b"
+    r"|\b(?:booking|reservation)(?: request)? (?:is|has been|was)(?: now| successfully)* "
+    r"(?:saved|placed|submitted|processed|recorded|noted|registered|in (?:the|our) system)\b"
+    r"|\b(?:room|suite|villa) is (?:now |all )?yours\b"
+    r"|\b(?:booking|reservation)\b.{0,12}\b(?:save|note) (?:ho (?:gay[ai]|gai|chuk\w*)|kar (?:di|diya|li|liya)\b)"
+    rf"|{_HI}(?:बुकिंग|रिजर्वेशन).{{0,12}}(?:सेव|नोट) (?:हो|कर) (?:गया|गयी|गई|चुक|दी(?!जि)|दिया|ली(?!जि)|लिया)", re.I)
+_LATER = re.compile(r"\b(?:once|when|after|until|if|before|as soon as)\b", re.I)
+
+
+def claims_saved(sentence: str) -> bool:
+    """True of a saved request, so it is only wrong before that. "Once your booking is saved" is not a claim."""
+    text = _plain(sentence)
+    return bool(_SAVED.search(text) and not _LATER.search(text))
+
+
 def claims_confirmed(sentence: str) -> bool:
     text = re.sub(r"\bcancellation (?:is|has been) confirmed\b", "", _plain(sentence), flags=re.I)
     return bool(_CLAIM.search(text))

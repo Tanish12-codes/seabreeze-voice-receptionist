@@ -131,6 +131,7 @@ class Session:
                 await self.begin(turn, self.reply(turn, text))
         elif kind == "language" and m.get("language") in ("auto", "en", "hi"):
             self.speech_language = None if m["language"] == "auto" else m["language"]
+            self.agent.set_language(self.speech_language)
         elif kind == "interrupt":
             await self.stop()
         elif kind == "reset":
@@ -229,7 +230,7 @@ class Session:
 
     async def reply(self, turn: int, text: str, stt_ms: float | None = None) -> None:
         hindi = any("\u0900" <= c <= "\u097f" for c in text)
-        filler_lang = "hi" if hindi else "en" if self.lang == "hi" else self.lang
+        filler_lang = "en" if self.speech_language == "en" else "hi" if hindi else "en" if self.lang == "hi" else self.lang
         await self.perform(turn, self.agent_events(turn, text), TurnLatency(stt_ms=stt_ms), filler_lang)
 
     async def agent_events(self, turn: int, text: str):
